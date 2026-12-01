@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FLL Drive Recorder</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23ffcc1a'/><rect x='4' y='3' width='8' height='10' rx='1' fill='%23141821'/></svg>">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark"><span></span><span></span></div>
+    <div>
+      <div class="brand-name">FLL Drive Recorder</div>
+      <div class="brand-sub">drive · record · generate PID code</div>
+    </div>
+  </div>
+  <div class="conn">
+    <div id="modeBadge" class="badge badge-off">NOT CONNECTED</div>
+    <div class="conn-detail">
+      <span id="connDot" class="dot"></span>
+      <span id="connText">Disconnected</span>
+      <span id="hubName" class="muted"></span>
+      <span id="battery" class="muted"></span>
+    </div>
+    <button id="btnConnect" class="btn btn-primary">Connect</button>
+    <button id="btnDisconnect" class="btn hidden">Disconnect</button>
+    <button id="btnSettings" class="btn btn-icon" title="Calibration &amp; settings">⚙</button>
+    <button id="btnQuit" class="btn btn-icon" title="Quit app (stops robot)">⏻</button>
+  </div>
+</header>
+
+<div id="banner" class="banner banner-warn">Not connected. Driving controls are disabled until you connect to the simulator or your robot.</div>
+
+<main class="layout">
+  <!-- LEFT: driving -->
+  <section class="panel drive">
+    <h2>Drive</h2>
+    <div class="pad" id="pad">
+      <div class="key diag" data-keys="w a" title="Forward-left arc (W+A)"><b>↖</b></div>
+      <div class="key" data-keys="w"><b>W</b><small>forward</small></div>
+      <div class="key diag" data-keys="w d" title="Forward-right arc (W+D)"><b>↗</b></div>
+      <div class="key" data-keys="a"><b>A</b><small>spin L</small></div>
+      <div class="key key-stop" id="padStop" title="Stop (Esc)"><b>■</b></div>
+      <div class="key" data-keys="d"><b>D</b><small>spin R</small></div>
+      <div class="key diag" data-keys="s a" title="Reverse-left arc (S+A)"><b>↙</b></div>
+      <div class="key" data-keys="s"><b>S</b><small>reverse</small></div>
+      <div class="key diag" data-keys="s d" title="Reverse-right arc (S+D)"><b>↘</b></div>
+    </div>
+    <div class="cmd-readout"><span class="muted">command</span> <span id="cmdText">idle</span>
+      <span id="precisionTag" class="tag hidden">PRECISION</span></div>
+
+    <label class="speed">
+      <span>Speed <b id="speedVal">25</b>% <span class="muted small">· keys 1-4</span></span>
+      <input id="speed" type="range" min="5" max="40" step="1" value="25">
+      <span class="muted small">max <span id="speedMax">40</span>% · hold <kbd>Shift</kbd> for precision</span>
+    </label>
+    <label class="speed">
+      <span>Arc <b id="arcVal">wide</b> <span class="muted small">· W+A / W+D</span></span>
+      <input id="arcRatio" type="range" min="0" max="0.8" step="0.05" value="0.4">
+      <span class="row small muted" style="justify-content:space-between"><span>tight</span><span>wide</span></span>
+    </label>
+
+    <button id="btnEstop" class="estop">STOP<small>Space · emergency</small></button>
+    <button id="btnClearEstop" class="btn btn-wide hidden">Clear E-stop (Enter)</button>
+
+    <div class="attach">
+      <h2>Attachments</h2>
+      <div class="att-row" data-att="0">
+        <div class="att-name"><b id="att1Name">Attachment 1</b><small id="att1Port">port C</small></div>
+        <div class="key att-key" data-keys="q"><b>Q</b><small>−</small></div>
+        <div class="att-pos" id="att1Pos">–</div>
+        <div class="key att-key" data-keys="e"><b>E</b><small>+</small></div>
+      </div>
+      <div class="att-row" data-att="1">
+        <div class="att-name"><b id="att2Name">Attachment 2</b><small id="att2Port">port D</small></div>
+        <div class="key att-key" data-keys="z"><b>Z</b><small>−</small></div>
+        <div class="att-pos" id="att2Pos">–</div>
+        <div class="key att-key" data-keys="x"><b>X</b><small>+</small></div>
+      </div>
+      <label class="speed"><span>Attachment speed <b id="attSpeedVal">40</b>%</span>
+        <input id="attSpeed" type="range" min="5" max="100" step="5" value="40"></label>
+      <button id="btnZeroAtt" class="btn btn-small" title="Call the current attachment positions 0">Set attachment positions to 0</button>
+    </div>
+
+    <button id="btnRecord" class="btn btn-record btn-wide"><span class="rec-dot"></span><span id="recText">Start recording</span><kbd>R</kbd></button>
+    <div class="row">
+      <button id="btnUndo" class="btn grow" title="Undo last change (Backspace)">↶ Undo <kbd>⌫</kbd></button>
+      <button id="btnRedo" class="btn grow" title="Redo">↷ Redo</button>
+    </div>
+    <details class="help">
+      <summary>Keys</summary>
+      <table>
+        <tr><td><kbd>W A S D</kbd> or arrows</td><td>drive while held</td></tr>
+        <tr><td><kbd>W</kbd>+<kbd>A</kbd> …</td><td>arc: steer while driving (release A to go straight)</td></tr>
+        <tr><td><kbd>Shift</kbd></td><td>precision: slow while held</td></tr>
+        <tr><td><kbd>1</kbd>-<kbd>4</kbd></td><td>speed 10 / 20 / 30 / 40 %</td></tr>
+        <tr><td><kbd>Q</kbd> <kbd>E</kbd></td><td>attachment 1 − / +</td></tr>
+        <tr><td><kbd>Z</kbd> <kbd>X</kbd></td><td>attachment 2 − / +</td></tr>
+        <tr><td><kbd>Space</kbd></td><td>emergency stop (latched)</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>stop now</td></tr>
+        <tr><td><kbd>Enter</kbd></td><td>clear emergency stop</td></tr>
+        <tr><td><kbd>R</kbd></td><td>start / stop recording</td></tr>
+        <tr><td><kbd>⌫</kbd></td><td>undo last movement</td></tr>
+      </table>
+      <p class="small muted">Releasing all keys, switching windows or losing the connection stops the robot.</p>
+    </details>
+  </section>
+
+  <!-- CENTER: field + telemetry -->
+  <section class="panel field">
+    <div class="field-head">
+      <h2>Field <span id="fieldMode" class="muted small"></span></h2>
+      <div class="row small">
+        <label><input type="checkbox" id="showTrail" checked> trail</label>
+        <label><input type="checkbox" id="showRoute" checked> route</label>
+        <button id="btnClearTrail" class="btn btn-small">Clear trail</button>
+      </div>
+    </div>
+    <div class="canvas-wrap"><canvas id="canvas"></canvas>
+      <div id="recBadge" class="rec-badge hidden">● REC</div>
+      <div id="previewBadge" class="preview-badge hidden">SIMULATED PREVIEW of your PID code</div>
+    </div>
+    <div class="tiles">
+      <div class="tile"><span>Heading</span><b id="tHeading">–</b><small>getYaw frame</small></div>
+      <div class="tile"><span>Distance</span><b id="tDist">–</b><small>since recording</small></div>
+      <div class="tile"><span>Speed</span><b id="tSpeed">–</b><small>commanded</small></div>
+      <div class="tile"><span>Port F</span><b id="tLeft">–</b><small>encoder deg</small></div>
+      <div class="tile"><span>Port E</span><b id="tRight">–</b><small>encoder deg</small></div>
+      <div class="tile"><span>Hub</span><b id="tHub">–</b><small id="tAge">telemetry</small></div>
+    </div>
+    <div class="log" id="log"></div>
+  </section>
+
+  <!-- RIGHT: route -->
+  <section class="panel route">
+    <div class="route-head">
+      <input id="routeName" class="route-name" value="Untitled route" spellcheck="false">
+    </div>
+    <div class="summary" id="summary"></div>
+    <ol class="timeline" id="timeline"></ol>
+    <div class="row">
+      <select id="insertKind" class="grow">
+        <option value="forward">Forward</option><option value="reverse">Reverse</option>
+        <option value="pivot_right">Pivot right</option><option value="pivot_left">Pivot left</option>
+        <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
+        <option value="attachment">Attachment</option>
+      </select>
+      <button id="btnInsert" class="btn">+ Insert</button>
+      <button id="btnClearRoute" class="btn btn-danger-outline">Clear</button>
+    </div>
+    <div class="editor hidden" id="editor">
+      <h3>Movement <span id="edNum"></span> <span id="edSource" class="muted small"></span></h3>
+      <div class="form">
+        <label>Type<select id="edType">
+          <option value="forward">Forward</option><option value="reverse">Reverse</option>
+          <option value="pivot_left">Pivot left</option><option value="pivot_right">Pivot right</option>
+          <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
+          <option value="arc_rev_left">Reverse-left arc</option><option value="arc_rev_right">Reverse-right arc</option>
+          <option value="attachment">Attachment</option>
+        </select></label>
+        <label class="f-dist"><span id="edDistLabel">Distance (cm)</span><input id="edDist" type="number" step="0.1" min="0"></label>
+        <label class="f-arc">Right wheel (cm)<input id="edRight" type="number" step="0.1" min="0"></label>
+        <label class="f-att">Port<select id="edPort"><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option></select></label>
+        <label class="f-att">Position (°)<input id="edPos" type="number" step="1"></label>
+        <label class="f-head"><span id="edHeadLabel">Target heading (°)</span><input id="edHeading" type="number" step="1"></label>
+        <label>Speed (%)<input id="edSpeed" type="number" step="1" min="1"></label>
+        <label class="check f-slow"><input id="edSlow" type="checkbox"> slow approach (gyroDriveSlow)</label>
+        <label class="full">Notes<textarea id="edNotes" rows="2"></textarea></label>
+      </div>
+      <div class="recorded" id="edRecorded"></div>
+      <div class="row wrap">
+        <button id="edApply" class="btn btn-primary">Apply</button>
+        <button id="edUp" class="btn">▲</button>
+        <button id="edDown" class="btn">▼</button>
+        <button id="edDup" class="btn">Duplicate</button>
+        <button id="edConvert" class="btn hidden">Convert to turn + drive</button>
+        <button id="edDelete" class="btn btn-danger-outline">Delete</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- BOTTOM: code -->
+  <section class="panel code">
+    <div class="code-head">
+      <div class="tabs">
+        <button class="tab active" data-tab="route">Route function</button>
+        <button class="tab" data-tab="full">Full program</button>
+      </div>
+      <div class="row wrap">
+        <button id="btnCopy" class="btn">Copy code</button>
+        <button id="btnExport" class="btn btn-primary">Export .py</button>
+        <button id="btnPreview" class="btn">▶ Preview (simulated)</button>
+        <button id="btnRun" class="btn btn-danger-outline hidden">Run on robot…</button>
+        <button id="btnRestart" class="btn hidden">Restart receiver</button>
+        <span class="sep"></span>
+        <button id="btnSave" class="btn">Save route</button>
+        <button id="btnOpen" class="btn">Open route</button>
+        <button id="btnNew" class="btn">New</button>
+        <input id="fileOpen" type="file" accept=".json,application/json" class="hidden">
+      </div>
+    </div>
+    <div id="warnings" class="warnings"></div>
+    <pre id="code" class="codebox"></pre>
+  </section>
+</main>
+
+<!-- Connect dialog -->
+<dialog id="dlgConnect" class="dialog">
+  <h2>Connect</h2>
+  <div class="choice">
+    <button id="connSim" class="choice-card">
+      <b>Simulator</b><span>No hub needed. A physics model runs the real receiver code. Never sends motor commands.</span>
+    </button>
+    <div class="choice-card real">
+      <b>Real robot (Bluetooth)</b>
+      <span>Turn the hub on, press its Bluetooth button, close the LEGO SPIKE App.</span>
+      <div class="row"><button id="btnScan" class="btn">Scan for hubs</button><span id="scanState" class="muted small"></span></div>
+      <ul id="hubList" class="hublist"></ul>
+      <details class="small"><summary>USB (experimental)</summary>
+        <div class="row"><input id="usbPort" placeholder="COM3"><button id="btnUsb" class="btn">Connect USB</button></div>
+        <p class="muted">LEGO documents Bluetooth only. USB uses the same framing according to community tools and is untested here.</p>
+      </details>
+    </div>
+  </div>
+  <p class="small muted">Connecting uploads the receiver to the slot set in Settings (default 19) and starts it. Your other slots are not touched.</p>
+  <div class="row end"><button class="btn" data-close>Cancel</button></div>
+</dialog>
+
+<!-- Settings dialog -->
+<dialog id="dlgSettings" class="dialog wide">
+  <h2>Calibration &amp; settings</h2>
+  <div id="pidInfo" class="small"></div>
+  <form id="settingsForm" class="settings-grid"></form>
+  <div id="settingsMsg" class="small"></div>
+  <div class="row end">
+    <button id="btnFromPid" class="btn">Load values from PID file</button>
+    <button class="btn" data-close>Close</button>
+    <button id="btnSaveSettings" class="btn btn-primary">Save settings</button>
+  </div>
+</dialog>
+
+<!-- Run confirm -->
+<dialog id="dlgRun" class="dialog">
+  <h2>Run route on the robot?</h2>
+  <p>This uploads the full exported program to slot <b id="runSlot">18</b> and <b>starts it immediately</b>. The receiver stops while the route runs.</p>
+  <ul class="small">
+    <li>Wheels lifted, or robot in launch area with nothing in the way.</li>
+    <li>Stop: the STOP button here, or the hub's center button.</li>
+    <li>Afterwards click <b>Restart receiver</b> to drive manually again.</li>
+  </ul>
+  <label class="check"><input type="checkbox" id="runConfirm"> I checked the robot is safe to move</label>
+  <div class="row end"><button class="btn" data-close>Cancel</button><button id="btnRunGo" class="btn btn-danger" disabled>Run now</button></div>
+</dialog>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

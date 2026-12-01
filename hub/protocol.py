@@ -1,0 +1,151 @@
+"""Text protocol between the laptop app and hub/receiver.py.
+
+This is OUR protocol, carried inside LEGO's official TunnelMessage (0x32).
+One command per line, ASCII, fields separated by single spaces, '\\n' ends a line.
+
+Laptop -> hub
+  C <seq> <max_dps> <watchdog_ms> <telemetry_ms>   configure safety limits
+  D <seq> <left_dps> <right_dps> <accel>           tank drive (deg/s, deg/s^2)
+  S <seq>                                          stop now (motor.HOLD)
+  H <seq>                                          heartbeat (keeps watchdog alive)
+  Z <seq> <yaw_raw>                                stop, settle 200 ms, reset_yaw(yaw_raw)
+  G <seq>                                          send telemetry now
+  M <seq> <n> <dps>                                attachment n (0 or 1): run at dps, 0 = stop (HOLD)
+  Y <seq>                                          attachment positions: reset_relative_position(.., 0)
+
+Hub -> laptop
+  READY <proto> <watchdog_ms> <max_dps>
+  T <seq> <ms> <pos_left> <pos_right> <yaw_raw> <state> <left_dps> <right_dps> <att1> <att2>
+  A <seq> <cmd>                                    acknowledgement (C, S, Z)
+  E <text>                                         error / safety event
+
+yaw_raw is motion_sensor.tilt_angles()[0] in decidegrees, exactly what your
+getYaw() reads. getYaw() = yaw_raw / 10 * -1.
+pos_left / pos_right are motor.relative_position() of the left/right ports.
+
+att1/att2 are motor.relative_position() of the attachment ports, or
+NO_MOTOR if nothing is plugged in there.
+
+The hub stops ALL motors (HOLD) if it hears nothing for watchdog_ms.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+PROTOCOL_VERSION = 1
+
+STATE_IDLE = 0
+STATE_DRIVING = 1
+STATE_WATCHDOG_STOP = 2
+STATE_RESETTING = 3
+STATE_NAMES = {0: "idle", 1: "driving", 2: "watchdog stop", 3: "resetting gyro"}
+
+DEFAULT_WATCHDOG_MS = 500
+DEFAULT_TELEMETRY_MS = 50
+HARD_MAX_DPS = 1100   # same as your MAX_DEG; the receiver never exceeds this
+NO_MOTOR = -999999
+
+
+def cmd_config(seq: int, max_dps: int, watchdog_ms: int, telemetry_ms: int) -> str:
+    return f"C {seq} {int(max_dps)} {int(watchdog_ms)} {int(telemetry_ms)}\n"
+
+
+def cmd_drive(seq: int, left: int, right: int, accel: int) -> str:
+    return f"D {seq} {int(left)} {int(right)} {int(accel)}\n"
+
+
+def cmd_stop(seq: int) -> str:
+    return f"S {seq}\n"
+
+
+def cmd_heartbeat(seq: int) -> str:
+    return f"H {seq}\n"
+
+
+def cmd_reset_gyro(seq: int, yaw_raw: int = 0) -> str:
+    return f"Z {seq} {int(yaw_raw)}\n"
+
+
+def cmd_get_telemetry(seq: int) -> str:
+    return f"G {seq}\n"
+
+
+def cmd_attachment(seq: int, index: int, dps: int) -> str:
+    return f"M {seq} {int(index)} {int(dps)}\n"
+
+
+def cmd_reset_attachments(seq: int) -> str:
+    return f"Y {seq}\n"
+
+
+@dataclass
+class Telemetry:
+    seq: int
+    hub_ms: int
+    pos_left: int
+    pos_right: int
+    yaw_raw: int
+    state: int
+    left_dps: int
+    right_dps: int
+    att1: int = NO_MOTOR
+    att2: int = NO_MOTOR
+
+    @property
+    def yaw(self) -> float:
+        """Same sign and units as your getYaw(): clockwise positive degrees."""
+        return self.yaw_raw / 10 * -1
+
+
+@dataclass
+class Ready:
+    proto: int
+    watchdog_ms: int
+    max_dps: int
+
+
+@dataclass
+class Ack:
+    seq: int
+    cmd: str
+
+
+@dataclass
+class HubError:
+    text: str
+
+
+def parse_line(line: str):
+    """Parse one hub->laptop line. Returns a dataclass or None if unknown."""
+    parts = line.strip().split()
+    if not parts:
+        return None
+    tag = parts[0]
+    try:
+        if tag == "T" and len(parts) in (9, 11):
+            return Telemetry(*[int(p) for p in parts[1:]])
+        if tag == "READY" and len(parts) >= 4:
+            return Ready(int(parts[1]), int(parts[2]), int(parts[3]))
+        if tag == "A" and len(parts) == 3:
+            return Ack(int(parts[1]), parts[2])
+        if tag == "E":
+            return HubError(" ".join(parts[1:]))
+    except ValueError:
+        return None
+    return None
+
+
+class LineBuffer:
+    """Joins tunnel payloads into complete lines."""
+
+    def __init__(self, limit: int = 4096):
+        self.buf = ""
+        self.limit = limit
+
+    def feed(self, data: bytes) -> list[str]:
+        self.buf += data.decode("utf8", errors="replace")
+        if len(self.buf) > self.limit:  # garbage protection
+            self.buf = self.buf[-self.limit:]
+        lines = self.buf.split("\n")
+        self.buf = lines.pop()
+        return [ln for ln in (s.strip() for s in lines) if ln]
