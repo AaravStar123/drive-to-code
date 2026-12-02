@@ -18,7 +18,29 @@ import time
 from dataclasses import dataclass, field
 
 from hub.protocol import NO_MOTOR, Telemetry
-from .route_model import (ARCS, PIVOTS, STRAIGHT, Movement, Route, normalize180, wrap_delta)
+
+from .route_model import ARCS, PIVOTS, STRAIGHT, Movement, Route, normalize180, wrap_delta
+
+
+# HubOS MicroPython ticks wrap at a power-of-two boundary (2**30 ms).
+# Sequence numbers identify applied commands, not individual telemetry frames.
+HUB_TICKS_PERIOD = 1 << 30
+COMMAND_SEQUENCE_PERIOD = 100000
+
+
+def telemetry_is_newer(current: Telemetry, previous: Telemetry) -> bool:
+    """Serial-number ordering within one explicitly established receiver epoch.
+
+    Repeated command sequences with advancing ticks are normal. Same-tick
+    snapshots require a newer command sequence. Half-range gaps are ambiguous;
+    reconnect/READY must establish a new epoch rather than guessing a restart
+    from a backwards clock. Gyro/encoder resets do not reset the hub clock.
+    """
+    elapsed = (current.hub_ms - previous.hub_ms) % HUB_TICKS_PERIOD
+    sequence = (current.seq - previous.seq) % COMMAND_SEQUENCE_PERIOD
+    return (elapsed < HUB_TICKS_PERIOD // 2 and
+            sequence < COMMAND_SEQUENCE_PERIOD // 2 and
+            (elapsed > 0 or sequence > 0))
 
 
 @dataclass
@@ -30,50 +52,101 @@ class Sample:
     x: float               # estimated position, cm
     y: float
     att: tuple = (NO_MOTOR, NO_MOTOR)   # attachment encoder degrees
+    hub_seq: int | None = None
+    hub_ms: int | None = None
+    pose_valid: bool = True
 
 
 class Odometry:
     """Continuous heading + estimated position from telemetry.
 
-    Heading: getYaw() values, unwrapped. Position: the robot's forward travel
-    is the average absolute wheel travel, signed by the commanded direction
-    (pivots add no travel). This avoids guessing how your motors are mounted.
+    Heading: getYaw() values, unwrapped. Position integrates signed wheel travel.
+    Signs map protocol encoder degrees to physical forward wheel travel, after
+    receiver inversion normalization. DEG_PER_CM assumes calibrated wheel size,
+    negligible slip, and the same scale on both wheels; gyro defines heading.
+    Learning requires two measured idle intervals, then one observable command
+    transition from rest. It assumes no external push/unreported command during
+    calibration. Connecting while moving cannot identify physical mounting:
+    defer learning until standstill rather than latching a reversing coast.
+    Ports/inversions must be calibrated so logical forward is physically forward;
+    encoders alone cannot discover which end of the chassis faces the field.
+    Commands identify mounting orientation, never subsequent travel direction.
     Position is used for drawing and for arc conversion; distances written
     into code always come straight from the port F encoder.
     """
 
-    def __init__(self, deg_per_cm: float, x: float = 0.0, y: float = 0.0):
+    def __init__(self, deg_per_cm: float, x: float = 0.0, y: float = 0.0,
+                 *, left_sign: int | None = None, right_sign: int | None = None):
         self.deg_per_cm = deg_per_cm
         self.heading = 0.0
         self.x = x
         self.y = y
         self.distance_cm = 0.0
+        self.position_valid = True
         self._last: Telemetry | None = None
         self._last_yaw: float | None = None
         self._ref = 0.0
         self.direction = 0  # +1 forward, -1 reverse, 0 pivot/none (from command)
+        self.set_wheel_signs(left_sign, right_sign)
+
+    def set_wheel_signs(self, left: int | None, right: int | None):
+        if any(s not in (-1, 1, None) or isinstance(s, bool) for s in (left, right)):
+            raise ValueError("wheel mounting signs must be -1, +1, or None")
+        self.wheel_signs = [left, right]
+        self._stationary = [0, 0]
+
+    def reset_tracking(self):
+        """Discard encoder/yaw baselines after reconnecting or resetting counters."""
+        self._last = None
+        self._last_yaw = None
+        self._stationary = [0, 0]
 
     def reset_position(self, x: float, y: float):
         self.x, self.y = x, y
         self.distance_cm = 0.0
+        self.position_valid = True
+        self._last = None
+        self._stationary = [0, 0]
 
     def update(self, t: Telemetry) -> None:
         yaw = t.yaw
+        previous_heading = self.heading
         if self._last_yaw is None:
             self.heading = self._ref + yaw
         else:
             self.heading += wrap_delta(yaw, self._last_yaw)
         self._last_yaw = yaw
         if self._last is not None:
-            dl = abs(t.pos_left - self._last.pos_left)
-            dr = abs(t.pos_right - self._last.pos_right)
-            travel = (dl + dr) / 2 / self.deg_per_cm
-            if self.direction:
-                ds = travel * self.direction
-                h = math.radians(self.heading)
-                self.x += ds * math.sin(h)
-                self.y += ds * math.cos(h)
-                self.distance_cm += travel
+            deltas = [t.pos_left - self._last.pos_left, t.pos_right - self._last.pos_right]
+            commands = (t.left_dps, t.right_dps)
+            previous_commands = (self._last.left_dps, self._last.right_dps)
+            sequence = (t.seq - self._last.seq) % COMMAND_SEQUENCE_PERIOD
+            for i, delta in enumerate(deltas):
+                if self.wheel_signs[i] is None:
+                    command, previous = commands[i], previous_commands[i]
+                    if not delta and not command and not previous:
+                        self._stationary[i] += 1
+                    elif self._stationary[i] >= 2 and command and sequence <= 1 and \
+                            (not previous or command == previous):
+                        # Preserve readiness through sub-degree startup motion.
+                        if not delta:
+                            continue
+                        self.wheel_signs[i] = 1 if delta * command > 0 else -1
+                        self._stationary[i] = 0
+                    else:
+                        self._stationary[i] = 0
+            if all(sign is not None for sign in self.wheel_signs):
+                ds = sum(delta * sign for delta, sign in zip(deltas, self.wheel_signs)) / 2 / self.deg_per_cm
+            else:
+                # Unknown physical direction is not measurable from a command.
+                # Keep encoder distances, but do not invent drawable geometry.
+                ds = 0.0
+                if any(deltas):
+                    self.position_valid = False
+            h = math.radians((previous_heading + self.heading) / 2)
+            self.x += ds * math.sin(h)
+            self.y += ds * math.cos(h)
+            self.distance_cm += abs(ds)
         self._last = t
 
     def set_heading_reference(self, heading: float):
@@ -91,6 +164,9 @@ class _Open:
     start: Sample
     samples: list = field(default_factory=list)
     released_at: float | None = None
+    order: int = 0
+    signature: object = None
+    uncertain_boundary: bool = False
 
 
 @dataclass
@@ -101,6 +177,10 @@ class _OpenAtt:
     released_at: float | None = None
     last_pos: int | None = None
     still: int = 0
+    order: int = 0
+    signed_command: float | None = None
+    port: str = ""
+    uncertain_boundary: bool = False
 
 
 class Recorder:
@@ -112,33 +192,108 @@ class Recorder:
         self._last_sample: Sample | None = None
         self._att: dict[int, _OpenAtt] = {}
         self.events: list[str] = []
+        self._sequence = 0
+        self._next_commit = 0
+        self._completed: dict[int, Movement | None] = {}
+        self._warned_boundary = False
 
     # ---- control ---------------------------------------------------------
     def start(self, first: Sample):
+        if self.active:
+            raise ValueError("recording is already active")
         self.active = True
         self._open = None
+        self._att.clear()
+        self._completed.clear()
+        self._sequence = self._next_commit = 0
+        self._warned_boundary = False
         self._last_sample = first
 
-    def stop(self, now: float | None = None):
+    def stop(self, now: float | None = None, *, boundary: Sample | None = None):
+        if not self.active:
+            return
+        uncertain = self._boundary(now, boundary)
+        if uncertain:
+            if self._open is not None:
+                self._open.uncertain_boundary = True
+            for cur in self._att.values():
+                cur.uncertain_boundary = True
         if self._open is not None:
             self._finish(self._last_sample)
         for i in list(self._att):
             self._finish_att(i, self._last_sample)
         self.active = False
 
+    def _new_order(self) -> int:
+        order = self._sequence
+        self._sequence += 1
+        return order
+
+    def _boundary(self, command_time: float | None, boundary: Sample | None) -> bool:
+        """Accept a measured transition snapshot; never invent encoder motion.
+
+        Legacy callers can use the latest sample, but that remains an explicitly
+        uncertain boundary. Accurate capture needs a hub snapshot at application
+        of the command (and a final snapshot before stopping recording).
+        """
+        if boundary is not None:
+            if self._last_sample is not None and boundary.t < self._last_sample.t:
+                raise ValueError("boundary predates already consumed telemetry")
+            self.on_sample(boundary)
+            return False
+        uncertain = (command_time is not None and self._last_sample is not None and
+                     command_time - self._last_sample.t > 0.001)
+        if uncertain:
+            if not self._warned_boundary:
+                self.events.append("Command boundary lacks a telemetry snapshot; motion between reports may be misassigned")
+                self._warned_boundary = True
+        return uncertain
+
+    def _complete(self, order: int, movement: Movement | None):
+        self._completed[order] = movement
+        while self._next_commit in self._completed:
+            m = self._completed.pop(self._next_commit)
+            self._next_commit += 1
+            if m is None:
+                continue
+            last = self.route.movements[-1] if self.route.movements else None
+            if self.settings.section("recording")["merge_repeated"] and last is not None and _can_merge(last, m):
+                self.route.replace_last(_merge(last, m, self.settings))
+                self.events.append(f"Merged into movement #{len(self.route.movements)}")
+            else:
+                self.route.add(m)
+                self.events.append(f"Recorded #{len(self.route.movements)} {m.label}")
+
     # ---- attachments -------------------------------------------------------
-    def on_attachment(self, index: int, moving: bool, speed: float, now: float):
+    def on_attachment(self, index: int, moving: bool, speed: float, now: float,
+                      *, signed_command: float | None = None, boundary: Sample | None = None):
         """Called when an attachment key is pressed (moving=True) or released."""
         if not self.active or self._last_sample is None:
             return
+        if index not in (0, 1):
+            raise ValueError("attachment index must be 0 or 1")
         cur = self._att.get(index)
+        if (boundary is None and cur is not None and moving and cur.released_at is None and
+                signed_command is not None and cur.signed_command == signed_command and cur.speed == speed):
+            return
+        uncertain = self._boundary(now, boundary)
+        cur = self._att.get(index)
+        if cur is not None and uncertain:
+            cur.uncertain_boundary = True
         if moving:
-            if cur is None:
-                self._att[index] = _OpenAtt(index, speed, self._last_sample)
-            else:
-                cur.released_at = None      # pressed again before it settled: same move
+            if (cur is not None and cur.released_at is None and signed_command is not None and
+                    cur.signed_command == signed_command and cur.speed == speed):
+                return
+            if cur is not None:
+                self._finish_att(index, self._last_sample)
+            self._att[index] = _OpenAtt(
+                index, speed, self._last_sample, last_pos=self._last_sample.att[index],
+                order=self._new_order(), signed_command=signed_command,
+                port=self.settings.section("attachments")[f"att{index + 1}_port"],
+                uncertain_boundary=uncertain)
         elif cur is not None and cur.released_at is None:
             cur.released_at = now
+            cur.still = 0
 
     def _att_sample(self, s: Sample):
         for i, cur in list(self._att.items()):
@@ -150,50 +305,64 @@ class Recorder:
 
     def _finish_att(self, index: int, end: Sample | None):
         cur = self._att.pop(index, None)
-        if cur is None or end is None:
+        if cur is None:
+            return
+        if end is None:
+            self._complete(cur.order, None)
             return
         start_pos, end_pos = cur.start.att[index], end.att[index]
         if NO_MOTOR in (start_pos, end_pos):
             self.events.append(f"Attachment {index + 1}: no motor found, not recorded")
+            self._complete(cur.order, None)
             return
         if abs(end_pos - start_pos) < 3:
             self.events.append(f"Ignored a tiny attachment {index + 1} tap")
+            self._complete(cur.order, None)
             return
-        port = self.settings.section("attachments")[f"att{index + 1}_port"]
+        port = cur.port
         m = Movement(type="attachment", port=port, position=end_pos, speed=cur.speed,
-                     start_heading=round(end.heading, 2), end_heading=round(end.heading, 2),
+                     start_heading=round(cur.start.heading, 2), end_heading=round(end.heading, 2),
                      duration_s=round(end.t - cur.start.t, 2),
                      encoder={"att_start": start_pos, "att_end": end_pos, "att_delta": end_pos - start_pos},
-                     start_xy=[round(end.x, 2), round(end.y, 2)], end_xy=[round(end.x, 2), round(end.y, 2)])
-        last = self.route.movements[-1] if self.route.movements else None
-        if last is not None and last.type == "attachment" and last.port == port and last.source == "recorded" \
-                and self.settings.section("recording")["merge_repeated"]:
-            m.encoder["att_start"] = last.encoder.get("att_start", start_pos)
-            m.encoder["att_delta"] = end_pos - m.encoder["att_start"]
-            m.id = last.id
-            self.route.replace_last(m)
-            self.events.append(f"Merged into attachment move #{len(self.route.movements)}")
-        else:
-            self.route.add(m)
-            self.events.append(f"Recorded #{len(self.route.movements)} attachment {port} to {end_pos} deg")
+                      start_xy=[round(cur.start.x, 2), round(cur.start.y, 2)],
+                      end_xy=[round(end.x, 2), round(end.y, 2)],
+                      pose_valid=cur.start.pose_valid and end.pose_valid,
+                      notes=BOUNDARY_NOTE if cur.uncertain_boundary else "")
+        self._complete(cur.order, m)
 
     # ---- inputs ----------------------------------------------------------
-    def on_command(self, kind: str, speed: float, now: float):
+    def on_command(self, kind: str, speed: float, now: float,
+                   *, signature=None, boundary: Sample | None = None):
         """kind: 'idle' or a movement type. Called whenever keys or speed change."""
         if not self.active:
             return
+        if kind not in STRAIGHT + PIVOTS + ARCS + ("idle",):
+            raise ValueError(f"unknown drive command {kind!r}")
         cur = self._open
-        if cur is not None and cur.released_at is None and kind == cur.kind and speed == cur.speed:
+        if (boundary is None and cur is not None and cur.released_at is None and kind == cur.kind and
+                speed == cur.speed and signature == cur.signature):
+            return
+        uncertain = self._boundary(now, boundary)
+        cur = self._open
+        if cur is not None and uncertain:
+            cur.uncertain_boundary = True
+        if (cur is not None and cur.released_at is None and kind == cur.kind and
+                speed == cur.speed and signature == cur.signature):
             return
         if cur is not None:
-            if kind == "idle" and cur.released_at is None:
-                cur.released_at = now        # keep collecting until settled
+            if kind == "idle":
+                if cur.released_at is None:
+                    cur.released_at = now        # keep collecting until settled
                 return
             self._finish(self._last_sample)
         if kind != "idle" and self._last_sample is not None:
-            self._open = _Open(kind, speed, self._last_sample, [self._last_sample])
+            self._open = _Open(kind, speed, self._last_sample, [self._last_sample],
+                               order=self._new_order(), signature=signature,
+                               uncertain_boundary=uncertain)
 
     def on_sample(self, s: Sample):
+        if self._last_sample is not None and (s.t < self._last_sample.t or s == self._last_sample):
+            return  # Delayed/out-of-order telemetry cannot move a boundary backwards.
         self._last_sample = s
         if self.active and self._att:
             self._att_sample(s)
@@ -214,26 +383,28 @@ class Recorder:
     # ---- segment -> movement ---------------------------------------------
     def _finish(self, end: Sample | None):
         cur, self._open = self._open, None
-        if cur is None or end is None:
+        if cur is None:
+            return
+        if end is None:
+            self._complete(cur.order, None)
             return
         m = build_movement(cur.kind, cur.speed, cur.start, end, cur.samples, self.settings)
         if m is None:
             self.events.append(f"Ignored a tiny {cur.kind} tap")
+            self._complete(cur.order, None)
             return
-        rec = self.settings.section("recording")
-        last = self.route.movements[-1] if self.route.movements else None
-        if rec["merge_repeated"] and last is not None and _can_merge(last, m):
-            self.route.replace_last(_merge(last, m, self.settings))
-            self.events.append(f"Merged into movement #{len(self.route.movements)}")
-        else:
-            self.route.add(m)
-            self.events.append(f"Recorded #{len(self.route.movements)} {m.label}")
+        if cur.uncertain_boundary:
+            m.notes = "; ".join(n for n in (m.notes, BOUNDARY_NOTE) if n)
+        self._complete(cur.order, m)
+
+
+BOUNDARY_NOTE = "Command boundary used preceding telemetry; unsampled motion may belong to an adjacent movement"
 
 
 def snap(value: float, step: float) -> float:
     if not step:
         return round(value, 1)
-    return round(value / step) * step
+    return round(round(value / step, 10)) * step
 
 
 def build_movement(kind, speed, start: Sample, end: Sample, samples, settings) -> Movement | None:
@@ -274,12 +445,23 @@ def build_movement(kind, speed, start: Sample, end: Sample, samples, settings) -
         encoder={"left_start": start.pos_left, "left_end": end.pos_left, "left_delta": dl,
                  "right_start": start.pos_right, "right_end": end.pos_right, "right_delta": dr},
         notes="; ".join(notes),
+        pose_valid=start.pose_valid and end.pose_valid and all(s.pose_valid for s in samples),
         start_xy=[round(start.x, 2), round(start.y, 2)], end_xy=[round(end.x, 2), round(end.y, 2)],
     )
 
 
 def _can_merge(a: Movement, b: Movement) -> bool:
-    if a.type != b.type or a.speed != b.speed or a.source != "recorded":
+    if a.type != b.type or a.speed != b.speed or a.source != "recorded" or b.source != "recorded":
+        return False
+    if a.type == "attachment":
+        required = {"att_start", "att_end", "att_delta"}
+        return (required <= a.encoder.keys() and required <= b.encoder.keys() and
+                a.port == b.port and a.encoder["att_end"] == b.encoder["att_start"] and
+                a.encoder["att_delta"] * b.encoder["att_delta"] > 0)
+    required = {f"{side}_{suffix}" for side in ("left", "right") for suffix in ("start", "end", "delta")}
+    if not (required <= a.encoder.keys() and required <= b.encoder.keys()):
+        return False
+    if any(a.encoder[f"{side}_end"] != b.encoder[f"{side}_start"] for side in ("left", "right")):
         return False
     if a.type in STRAIGHT:
         return normalize180(a.target_heading - b.target_heading) == 0
@@ -287,6 +469,15 @@ def _can_merge(a: Movement, b: Movement) -> bool:
 
 
 def _merge(a: Movement, b: Movement, settings) -> Movement:
+    if a.type == "attachment":
+        return Movement(type="attachment", port=a.port, position=b.position, speed=a.speed,
+                        start_heading=a.start_heading, end_heading=b.end_heading,
+                        duration_s=round(a.duration_s + b.duration_s, 2),
+                        encoder={"att_start": a.encoder["att_start"], "att_end": b.encoder["att_end"],
+                                 "att_delta": a.encoder["att_delta"] + b.encoder["att_delta"]},
+                        notes="; ".join(n for n in (a.notes, b.notes) if n),
+                        start_xy=a.start_xy, end_xy=b.end_xy, id=a.id,
+                        pose_valid=a.pose_valid and b.pose_valid)
     enc = {"left_start": a.encoder["left_start"], "left_end": b.encoder["left_end"],
            "right_start": a.encoder["right_start"], "right_end": b.encoder["right_end"]}
     enc["left_delta"] = a.encoder["left_delta"] + b.encoder["left_delta"]
@@ -300,7 +491,8 @@ def _merge(a: Movement, b: Movement, settings) -> Movement:
         speed=a.speed, start_heading=a.start_heading, end_heading=b.end_heading,
         duration_s=round(a.duration_s + b.duration_s, 2), encoder=enc,
         notes="; ".join(n for n in (a.notes, b.notes, "merged from 2 key presses") if n),
-        start_xy=a.start_xy, end_xy=b.end_xy, id=a.id)
+        start_xy=a.start_xy, end_xy=b.end_xy, id=a.id,
+        pose_valid=a.pose_valid and b.pose_valid)
 
 
 def now() -> float:

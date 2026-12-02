@@ -1,0 +1,50 @@
+/* Controls workbench — compact industrial panels, physical-key legends, yellow focus. */
+.controls-dialog { width: min(960px, 96vw); max-height: 92dvh; padding: 0; overflow: auto; border-top: 3px solid var(--yellow); }
+.controls-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px 24px 0; }
+.controls-eyebrow { font: 10px var(--mono); letter-spacing: .16em; color: var(--yellow); margin: 0 0 8px; }
+.controls-head h2 { font-size: 26px; letter-spacing: -.03em; text-transform: none; color: var(--text); margin: 0; }
+.controls-intro { color: var(--muted); line-height: 1.6; margin: 10px 24px 20px; max-width: 76ch; }
+.controls-profiles { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; background: var(--bg2); padding: 16px 24px; border-block: 1px solid var(--line); }
+.controls-profiles label { display: grid; gap: 6px; font-size: 11px; color: var(--muted); flex: 1; min-width: 170px; }
+.controls-profiles .btn { min-height: 34px; }
+.controls-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 16px 24px 8px; }
+.controls-search { flex: 1; min-width: 190px; }
+.controls-feedback { position: sticky; top: 0; z-index: 3; padding-block: 1px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.controls-status { margin: 4px 24px 12px; min-height: 36px; border-left: 3px solid var(--yellow); padding: 9px 12px; background: #242215; color: #f6dda1; line-height: 1.45; font-size: 12px; }
+.controls-status.error { border-color: var(--red); background: #33191c; color: #ffb4b4; }
+.capture-cancel { margin: 0 24px 12px; }
+.capture-cancel[hidden] { display: none; }
+.controls-list { padding: 0 24px 16px; }
+.controls-group { color: var(--muted); font: 11px var(--mono); text-transform: uppercase; letter-spacing: .14em; margin: 18px 0 8px; }
+.controls-action { display: grid; grid-template-columns: minmax(170px, 1fr) minmax(220px, 1.6fr) auto; gap: 14px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.controls-action-name { display: grid; gap: 4px; }
+.controls-action-name strong { font-size: 13px; font-weight: 600; }
+.controls-action-name small { color: var(--muted); font: 9px var(--mono); letter-spacing: .07em; }
+.controls-aliases { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.binding-chip { display: inline-flex; border: 1px solid #485267; border-radius: 6px; overflow: hidden; box-shadow: 0 2px 0 #080a0e; }
+.binding-capture, .binding-remove { color: var(--text); background: var(--bg2); border: 0; padding: 7px 9px; min-height: 32px; cursor: pointer; font: 11px var(--mono); }
+.binding-remove { color: var(--muted); border-left: 1px solid var(--line); padding-inline: 8px; }
+.binding-add { background: transparent; border: 1px dashed #485267; border-radius: 6px; color: var(--muted); }
+.binding-capture:hover { color: var(--yellow); background: #262719; }
+.binding-remove:hover { color: #ff9696; background: #371c21; }
+.binding-capture.active { color: var(--yellow-ink); background: var(--yellow); }
+.controls-dialog :focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
+.controls-foot { margin: 0; padding: 16px 24px; background: var(--bg2); border-top: 1px solid var(--line); font-size: 12px; line-height: 1.6; color: var(--muted); }
+.control-shortcut { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.key[data-actions] b { max-width: 100%; font-size: clamp(10px, 1.4vw, 22px); overflow: hidden; text-overflow: ellipsis; padding-inline: 3px; }
+.drive .help td:first-child { white-space: normal; min-width: 90px; overflow-wrap: anywhere; }
+.drive .help td { vertical-align: top; }
+.disabled #padStop { opacity: 1; cursor: pointer; }
+#padStop { font-family: var(--mono); color: #ffb4b4; font-weight: 800; font-size: 12px; }
+.persistent-stop { position: fixed; bottom: 14px; right: 18px; z-index: 100; background: #b3121b; border: 2px solid #ff9696; color: white; box-shadow: 0 3px 14px #0008; font-weight: 900; letter-spacing: .07em; }
+.editor-draft { color: var(--yellow); font: 10px var(--mono); margin-left: 8px; }
+@media (max-width: 660px) {
+  .controls-head, .controls-profiles, .controls-tools, .controls-list, .controls-foot { padding-inline: 14px; }
+  .controls-intro, .controls-status { margin-inline: 14px; }
+  .controls-action { grid-template-columns: 1fr auto; gap: 8px; }
+  .controls-action-name { grid-column: 1 / -1; }
+  .controls-aliases { min-width: 0; }
+  .controls-profiles label { min-width: 130px; }
+}
+@media (prefers-reduced-motion: reduce) { .key, .estop.latched { animation: none; transition: none; } }
+@media (pointer: coarse) { .binding-capture, .binding-remove, .controls-dialog .btn { min-height: 44px; } .binding-remove { min-width: 40px; } }

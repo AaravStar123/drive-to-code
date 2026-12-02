@@ -5,6 +5,9 @@
 <title>FLL Drive Recorder</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/setup.css">
+<link rel="stylesheet" href="/static/controls.css">
+<link rel="stylesheet" href="/static/diagnostics.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23ffcc1a'/><rect x='4' y='3' width='8' height='10' rx='1' fill='%23141821'/></svg>">
 </head>
 <body>
@@ -26,8 +29,11 @@
     </div>
     <button id="btnConnect" class="btn btn-primary">Connect</button>
     <button id="btnDisconnect" class="btn hidden">Disconnect</button>
-    <button id="btnSettings" class="btn btn-icon" title="Calibration &amp; settings">⚙</button>
-    <button id="btnQuit" class="btn btn-icon" title="Quit app (stops robot)">⏻</button>
+    <button id="btnSetup" class="btn" title="PID code, motors, calibration, and startup positions">Robot setup</button>
+    <button id="btnControls" class="btn" title="Rebind controls and switch control profiles">Controls</button>
+    <button id="btnLogs" class="btn" aria-haspopup="dialog" aria-controls="dlgLogs">Log</button>
+    <button id="btnSettings" class="btn btn-icon" title="Calibration &amp; settings" aria-label="Calibration and settings">⚙</button>
+    <button id="btnQuit" class="btn btn-icon" title="Quit app (stops robot)" aria-label="Quit app (stops robot)">⏻</button>
   </div>
 </header>
 
@@ -126,22 +132,23 @@
       <div class="tile"><span>Heading</span><b id="tHeading">–</b><small>getYaw frame</small></div>
       <div class="tile"><span>Distance</span><b id="tDist">–</b><small>since recording</small></div>
       <div class="tile"><span>Speed</span><b id="tSpeed">–</b><small>commanded</small></div>
-      <div class="tile"><span>Port F</span><b id="tLeft">–</b><small>encoder deg</small></div>
-      <div class="tile"><span>Port E</span><b id="tRight">–</b><small>encoder deg</small></div>
+      <div class="tile"><span id="tLeftLabel">Left · F</span><b id="tLeft">–</b><small>encoder deg</small></div>
+      <div class="tile"><span id="tRightLabel">Right · E</span><b id="tRight">–</b><small>encoder deg</small></div>
       <div class="tile"><span>Hub</span><b id="tHub">–</b><small id="tAge">telemetry</small></div>
     </div>
-    <div class="log" id="log"></div>
+    <section id="robotDiagnostics" class="diagnostics" aria-label="Battery and motor encoder status"></section>
+    <div class="log" id="log" role="region" aria-label="Recent application messages" tabindex="0"></div>
   </section>
 
   <!-- RIGHT: route -->
   <section class="panel route">
     <div class="route-head">
-      <input id="routeName" class="route-name" value="Untitled route" spellcheck="false">
+      <input id="routeName" class="route-name" value="Untitled route" spellcheck="false" aria-label="Route name">
     </div>
     <div class="summary" id="summary"></div>
     <ol class="timeline" id="timeline"></ol>
     <div class="row">
-      <select id="insertKind" class="grow">
+      <select id="insertKind" class="grow" aria-label="Movement to insert">
         <option value="forward">Forward</option><option value="reverse">Reverse</option>
         <option value="pivot_right">Pivot right</option><option value="pivot_left">Pivot left</option>
         <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
@@ -172,8 +179,8 @@
       <div class="recorded" id="edRecorded"></div>
       <div class="row wrap">
         <button id="edApply" class="btn btn-primary">Apply</button>
-        <button id="edUp" class="btn">▲</button>
-        <button id="edDown" class="btn">▼</button>
+        <button id="edUp" class="btn" aria-label="Move movement up">▲</button>
+        <button id="edDown" class="btn" aria-label="Move movement down">▼</button>
         <button id="edDup" class="btn">Duplicate</button>
         <button id="edConvert" class="btn hidden">Convert to turn + drive</button>
         <button id="edDelete" class="btn btn-danger-outline">Delete</button>
@@ -207,8 +214,8 @@
 </main>
 
 <!-- Connect dialog -->
-<dialog id="dlgConnect" class="dialog">
-  <h2>Connect</h2>
+<dialog id="dlgConnect" class="dialog" aria-labelledby="connectTitle">
+  <h2 id="connectTitle">Connect</h2>
   <div class="choice">
     <button id="connSim" class="choice-card">
       <b>Simulator</b><span>No hub needed. A physics model runs the real receiver code. Never sends motor commands.</span>
@@ -219,7 +226,7 @@
       <div class="row"><button id="btnScan" class="btn">Scan for hubs</button><span id="scanState" class="muted small"></span></div>
       <ul id="hubList" class="hublist"></ul>
       <details class="small"><summary>USB (experimental)</summary>
-        <div class="row"><input id="usbPort" placeholder="COM3"><button id="btnUsb" class="btn">Connect USB</button></div>
+        <div class="row"><input id="usbPort" placeholder="COM3" aria-label="USB serial port"><button id="btnUsb" class="btn">Connect USB</button></div>
         <p class="muted">LEGO documents Bluetooth only. USB uses the same framing according to community tools and is untested here.</p>
       </details>
     </div>
@@ -229,11 +236,11 @@
 </dialog>
 
 <!-- Settings dialog -->
-<dialog id="dlgSettings" class="dialog wide">
-  <h2>Calibration &amp; settings</h2>
+<dialog id="dlgSettings" class="dialog wide" aria-labelledby="settingsTitle">
+  <h2 id="settingsTitle">Calibration &amp; settings</h2>
   <div id="pidInfo" class="small"></div>
   <form id="settingsForm" class="settings-grid"></form>
-  <div id="settingsMsg" class="small"></div>
+  <div id="settingsMsg" class="small" role="status"></div>
   <div class="row end">
     <button id="btnFromPid" class="btn">Load values from PID file</button>
     <button class="btn" data-close>Close</button>
@@ -242,8 +249,8 @@
 </dialog>
 
 <!-- Run confirm -->
-<dialog id="dlgRun" class="dialog">
-  <h2>Run route on the robot?</h2>
+<dialog id="dlgRun" class="dialog" aria-labelledby="runTitle">
+  <h2 id="runTitle">Run route on the robot?</h2>
   <p>This uploads the full exported program to slot <b id="runSlot">18</b> and <b>starts it immediately</b>. The receiver stops while the route runs.</p>
   <ul class="small">
     <li>Wheels lifted, or robot in launch area with nothing in the way.</li>
@@ -254,7 +261,28 @@
   <div class="row end"><button class="btn" data-close>Cancel</button><button id="btnRunGo" class="btn btn-danger" disabled>Run now</button></div>
 </dialog>
 
-<div id="toast" class="toast hidden"></div>
+<!-- Log dialog mirrors the retained field history; new messages arrive live. -->
+<dialog id="dlgLogs" class="dialog logs-dialog" aria-labelledby="logsTitle" aria-describedby="logsDescription">
+  <div class="logs-head">
+    <h2 id="logsTitle">Application Log</h2>
+    <button class="btn" data-close autofocus>Close</button>
+  </div>
+  <p id="logsDescription" class="small muted">The latest 200 messages from this session. New messages appear live.</p>
+  <p id="logsEmpty" class="small muted">No messages yet.</p>
+  <div id="dialogLog" class="log logs-history" role="log" aria-label="Application messages" aria-live="polite" aria-relevant="additions text" aria-atomic="false" tabindex="0"></div>
+  <div class="row wrap logs-actions">
+    <button id="btnCopyLogs" class="btn" disabled>Copy log</button>
+    <span id="logsStatus" class="small" role="status"></span>
+  </div>
+  <label id="logsCopyFallback" class="logs-copy-fallback" hidden>Copy these messages manually
+    <textarea id="logsCopyText" readonly rows="4" spellcheck="false"></textarea>
+  </label>
+</dialog>
+
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/static/controls.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/setup.js"></script>
+<script src="/static/diagnostics.js"></script>
 </body>
 </html>

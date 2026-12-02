@@ -12,10 +12,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Callable
 
 from hub import protocol as P
+
 from . import lego_protocol as L
 
 log = logging.getLogger("robot")
@@ -25,6 +27,13 @@ RECEIVER_PATH = ROOT / "hub" / "receiver.py"
 
 class HubError(Exception):
     pass
+
+
+class ProgramStopRejected(HubError):
+    """A complete, explicit NACK—not a timeout or a malformed STOP reply."""
+
+    def __init__(self):
+        super().__init__("hub rejected program STOP (status 0x01)")
 
 
 # --------------------------------------------------------------------------
@@ -37,6 +46,7 @@ class BleTransport:
         self.on_data: Callable[[bytes], None] = lambda b: None
         self.on_disconnect: Callable[[], None] = lambda: None
         self.packet_size = 20
+        self.max_write_size = 20
         self.name = address
 
     @staticmethod
@@ -53,10 +63,28 @@ class BleTransport:
 
     async def open(self):
         from bleak import BleakClient
-        self.client = BleakClient(self.address, disconnected_callback=lambda c: self.on_disconnect(),
-                                  timeout=15.0)
-        await self.client.connect()
-        await self.client.start_notify(L.TX_CHAR_UUID, lambda ch, data: self.on_data(bytes(data)))
+        # These handlers carry HubConnection's generation; never resolve them on a later open.
+        on_data, on_disconnect = self.on_data, self.on_disconnect
+        client = BleakClient(self.address, disconnected_callback=lambda c: on_disconnect(),
+                             timeout=15.0)
+        self.client = client
+        try:
+            await client.connect()
+            characteristic = client.services.get_characteristic(L.RX_CHAR_UUID)
+            if characteristic is None:
+                raise HubError("SPIKE command characteristic was not found")
+            self.max_write_size = max(1, int(characteristic.max_write_without_response_size))
+            self.packet_size = min(self.packet_size, self.max_write_size)
+            await client.start_notify(L.TX_CHAR_UUID, lambda ch, data: on_data(bytes(data)))
+        except BaseException:
+            try:
+                await asyncio.wait_for(client.disconnect(), 3.0)
+            except Exception:
+                log.debug("BLE setup cleanup failed", exc_info=True)
+            finally:
+                if self.client is client:
+                    self.client = None
+            raise
 
     async def write(self, data: bytes):
         """Write ONE packet (HubConnection splits frames to max_packet_size)."""
@@ -91,7 +119,7 @@ class SerialTransport:
 
     async def open(self):
         import serial
-        self.ser = serial.Serial(self.port, 115200, timeout=0)
+        self.ser = await asyncio.to_thread(serial.Serial, self.port, 115200, timeout=0, write_timeout=1.0)
         self._task = asyncio.create_task(self._reader())
 
     async def _reader(self):
@@ -100,19 +128,24 @@ class SerialTransport:
                 data = self.ser.read(1024)
                 if data:
                     self.on_data(data)
-                else:
-                    await asyncio.sleep(0.005)
+                await asyncio.sleep(0.005)
         except Exception:
             self.on_disconnect()
 
     async def write(self, data: bytes):
-        self.ser.write(data)
+        if self.ser is None or not self.ser.is_open:
+            raise HubError("not connected")
+        count = await asyncio.to_thread(self.ser.write, data)
+        if count != len(data):
+            raise HubError("incomplete USB write")
 
     async def close(self):
         if self._task:
             self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
         if self.ser:
-            self.ser.close()
+            await asyncio.to_thread(self.ser.close)
 
     @property
     def connected(self) -> bool:
@@ -129,6 +162,10 @@ class HubConnection:
         self.info: L.InfoResponse | None = None
         self.hub_name = ""
         self.battery: int | None = None
+        self.motors: dict = {}
+        self.device_received_at = 0.0
+        self.motor_received_at: dict = {}
+        self.battery_received_at = 0.0
         self._waiters: dict[int, list[asyncio.Future]] = {}
         self.on_tunnel: Callable[[bytes], None] = lambda b: None
         self.on_console: Callable[[str], None] = lambda s: None
@@ -138,59 +175,162 @@ class HubConnection:
         self.t.on_disconnect = self._disconnected
         self.loop = None
         self._write_lock = asyncio.Lock()   # keep split packets of one frame together
+        self._upload_lock = asyncio.Lock()
+        self._response_locks = {}
+        self._start_guard: ContextVar[Callable[[], None] | None] = ContextVar("program_start_guard", default=None)
+        self._poisoned = set()
+        self._generation = 0
+        self._active = True
 
-    def _disconnected(self):
-        if self.loop:
-            self.loop.call_soon_threadsafe(self.on_disconnect)
+    def _invalidate(self, reason="hub disconnected"):
+        self._generation += 1
+        self._active = False
+        self.assembler = L.FrameAssembler()
+        self.motors.clear()
+        self.motor_received_at.clear()
+        self.device_received_at = 0.0
+        self.battery_received_at = 0.0
+        self.battery = None
+        for waiters in self._waiters.values():
+            for fut in waiters:
+                if not fut.done():
+                    fut.set_exception(HubError(reason))
+        self._waiters.clear()
 
-    def _on_data(self, data: bytes):
+    def _disconnected(self, generation=None):
+        if self.loop and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self._finish_disconnect,
+                                           self._generation if generation is None else generation)
+
+    def _finish_disconnect(self, generation):
+        if generation != self._generation or not self._active:
+            return
+        self._invalidate()
+        self.on_disconnect()
+
+    def _on_data(self, data: bytes, generation=None):
         if self.loop and self.loop.is_running():
-            self.loop.call_soon_threadsafe(self._handle, data)
+            self.loop.call_soon_threadsafe(self._handle, data,
+                                           self._generation if generation is None else generation)
 
-    def _handle(self, data: bytes):
+    def _handle(self, data: bytes, generation=None):
+        if not self._active or (generation is not None and generation != self._generation):
+            return
         for msg in self.assembler.feed(data):
             if not msg:
                 continue
             kind = msg[0]
-            if kind == L.TUNNEL_MESSAGE:
-                self.on_tunnel(L.parse_tunnel(msg))
-            elif kind == L.CONSOLE_NOTIFICATION:
-                self.on_console(L.parse_string(msg))
-            elif kind == L.DEVICE_NOTIFICATION:
-                st = L.parse_device_notification(msg)
-                if st.battery is not None:
-                    self.battery = st.battery
-            elif kind == L.PROGRAM_FLOW_NOTIFICATION:
-                if L.parse_program_flow_notification(msg):
-                    self.on_program_stopped()
             waiters = self._waiters.get(kind)
-            if waiters:
+            while waiters:
                 fut = waiters.pop(0)
                 if not fut.done():
                     fut.set_result(msg)
+                    break
+            try:
+                if kind == L.TUNNEL_MESSAGE:
+                    if len(msg) < 3 or int.from_bytes(msg[1:3], "little") != len(msg) - 3:
+                        raise ValueError("invalid tunnel length")
+                    self.on_tunnel(L.parse_tunnel(msg))
+                elif kind == L.CONSOLE_NOTIFICATION:
+                    self.on_console(L.parse_string(msg))
+                elif kind == L.DEVICE_NOTIFICATION:
+                    if len(msg) < 3 or int.from_bytes(msg[1:3], "little") != len(msg) - 3:
+                        raise ValueError("invalid device notification length")
+                    st = L.parse_device_notification(msg)
+                    received = time.monotonic()
+                    if st.battery is not None:
+                        self.battery = st.battery
+                        self.battery_received_at = received
+                    self.motors.update(st.motors)
+                    for port in st.motors:
+                        self.motor_received_at[port] = received
+                    if st.battery is not None or st.motors or st.imu is not None:
+                        self.device_received_at = received
+                elif kind == L.PROGRAM_FLOW_NOTIFICATION and L.parse_program_flow_notification(msg):
+                    self.on_program_stopped()
+            except Exception:
+                log.exception("hub notification failed (0x%02X)", kind)
 
-    async def send(self, payload: bytes):
+    async def send(self, payload: bytes, *, guard: Callable[[], None] | None = None):
         """Frame a message and write it in packets of at most max_packet_size (official example)."""
+        if self.info is not None and len(payload) > self.info.max_message_size:
+            raise HubError("command exceeds the hub's negotiated message size")
         frame = L.pack(payload)
         size = self.t.packet_size
         async with self._write_lock:
-            for i in range(0, len(frame), size):
-                await self.t.write(frame[i:i + size])
+            if not self._active:
+                raise HubError("hub disconnected; reconnect before sending")
+            if guard is not None:
+                guard()  # A rejected, not-yet-written frame must not invalidate the link.
+            try:
+                async with asyncio.timeout(5.0):
+                    for i in range(0, len(frame), size):
+                        if i and guard is not None:
+                            guard()  # Aborting a partially written frame requires reconnect.
+                        await self.t.write(frame[i:i + size])
+            except BaseException:
+                # A cancelled partial frame cannot safely precede another frame.
+                self._invalidate("transport write interrupted; reconnect")
+                self.on_disconnect()
+                raise
 
-    async def request(self, payload: bytes, response_id: int, timeout: float = 5.0) -> bytes:
-        fut = asyncio.get_running_loop().create_future()
-        self._waiters.setdefault(response_id, []).append(fut)
-        await self.send(payload)
+    async def request(self, payload: bytes, response_id: int, timeout: float = 5.0,
+                      *, guard: Callable[[], None] | None = None) -> bytes:
+        fut = None
+        sent = False
         try:
-            return await asyncio.wait_for(fut, timeout)
+            async with asyncio.timeout(timeout):
+                lock = self._response_locks.setdefault(response_id, asyncio.Lock())
+                async with lock:
+                    if guard is not None:
+                        guard()
+                    if response_id in self._poisoned:
+                        raise HubError("ambiguous earlier hub reply; reconnect before retrying")
+                    fut = asyncio.get_running_loop().create_future()
+                    self._waiters.setdefault(response_id, []).append(fut)
+                    sent = True
+                    await self.send(payload, guard=guard)
+                    return await fut
         except asyncio.TimeoutError:
+            if sent:
+                self._poisoned.add(response_id)
             raise HubError(f"hub did not answer message 0x{payload[0]:02X}") from None
+        except asyncio.CancelledError:
+            if sent:
+                self._poisoned.add(response_id)
+            raise
+        finally:
+            if fut is not None:
+                waiters = self._waiters.get(response_id, [])
+                if fut in waiters:
+                    waiters.remove(fut)
+                if not waiters:
+                    self._waiters.pop(response_id, None)
+                if not fut.done():
+                    fut.cancel()
+                elif not fut.cancelled():
+                    fut.exception()
 
     async def connect(self, battery_interval_ms: int = 2000):
         self.loop = asyncio.get_running_loop()
-        await self.t.open()
+        self._generation += 1
+        generation = self._generation
+        self.t.on_data = lambda data: self._on_data(data, generation)
+        self.t.on_disconnect = lambda: self._disconnected(generation)
+        self._active = True
+        self._poisoned.clear()
+        self.assembler = L.FrameAssembler()
+        try:
+            await self.t.open()
+        except BaseException:
+            if generation == self._generation:
+                self._invalidate("hub connection setup failed")
+            raise
         self.info = L.parse_info_response(await self.request(L.info_request(), L.INFO_RESPONSE))
-        self.t.packet_size = max(20, self.info.max_packet_size)
+        if self.info.max_packet_size < 1 or self.info.max_message_size < 2:
+            raise HubError("hub advertised invalid packet/message limits")
+        self.t.packet_size = min(self.info.max_packet_size,
+                                 getattr(self.t, "max_write_size", self.info.max_packet_size))
         try:
             self.hub_name = L.parse_string(await self.request(L.get_hub_name_request(), L.GET_HUB_NAME_RESPONSE))
         except HubError:
@@ -200,15 +340,28 @@ class HubConnection:
 
     async def upload(self, source: bytes, slot: int, progress: Callable[[float], None] = lambda f: None):
         """Upload a program into a slot. Uses the official upload sequence."""
-        try:
-            await self.request(L.clear_slot_request(slot), L.CLEAR_SLOT_RESPONSE)
-        except HubError:
-            pass  # the hub may not answer for an empty slot
+        async with self._upload_lock:
+            await self._upload(source, slot, progress)
+
+    async def _upload(self, source, slot, progress):
+        if not self.info or not source or self.info.max_chunk_size <= 0:
+            raise HubError("invalid upload or hub chunk size")
+        chunk = min(self.info.max_chunk_size, self.info.max_message_size - 7)
+        if len(source) > chunk:
+            chunk -= chunk % 4  # Only the last CRC block may contain padding.
+        if chunk < 1 or self.info.max_message_size < len(L.start_file_upload_request("program.py", slot, L.crc(source))):
+            raise HubError("hub upload limits are too small for a CRC-aligned transfer")
+        cleared = await self.request(L.clear_slot_request(slot), L.CLEAR_SLOT_RESPONSE)
+        if cleared == bytes([L.CLEAR_SLOT_RESPONSE, 1]):
+            # Firmware can reject clearing an empty slot. The following upload
+            # request is authoritative; a NACK here is not reported as success.
+            log.info("Slot %s clear was not acknowledged; checking file-upload acceptance", slot)
+        elif cleared != bytes([L.CLEAR_SLOT_RESPONSE, 0]):
+            raise HubError(f"invalid clear-slot response: {cleared.hex(' ')}")
         ok = L.parse_status(await self.request(
             L.start_file_upload_request("program.py", slot, L.crc(source)), L.START_FILE_UPLOAD_RESPONSE))
         if not ok:
             raise HubError("hub refused the upload (is a program running?)")
-        chunk = self.info.max_chunk_size
         running = 0
         for i in range(0, len(source), chunk):
             part = source[i:i + chunk]
@@ -220,20 +373,28 @@ class HubConnection:
             progress(min(1.0, (i + len(part)) / len(source)))
 
     async def start_program(self, slot: int):
-        if not L.parse_status(await self.request(L.program_flow_request(False, slot), L.PROGRAM_FLOW_RESPONSE)):
+        if not L.parse_status(await self.request(L.program_flow_request(False, slot), L.PROGRAM_FLOW_RESPONSE,
+                                                guard=self._start_guard.get())):
             raise HubError(f"hub could not start slot {slot}")
 
     async def stop_program(self, slot: int):
-        try:
-            await self.request(L.program_flow_request(True, slot), L.PROGRAM_FLOW_RESPONSE, timeout=3)
-        except HubError:
-            pass
+        payload = L.program_flow_request(True, slot)
+        if L.PROGRAM_FLOW_RESPONSE in self._poisoned:
+            await self.send(payload)  # best effort STOP, without claiming a late ACK confirms it
+            raise HubError("program stop unconfirmed; reconnect required")
+        response = await self.request(payload, L.PROGRAM_FLOW_RESPONSE, timeout=3)
+        if len(response) != 2 or response[0] != L.PROGRAM_FLOW_RESPONSE or response[1] not in (0, 1):
+            raise HubError(f"invalid program STOP response: {response.hex(' ')}")
+        if response[1] == 1:
+            raise ProgramStopRejected()
+        return True
 
     async def send_tunnel(self, data: bytes):
         await self.send(L.tunnel_message(data))
 
     async def close(self):
-        await self.t.close()
+        self._invalidate()
+        await asyncio.wait_for(self.t.close(), 3.0)
 
 
 def receiver_source(settings) -> bytes:
@@ -248,6 +409,14 @@ def receiver_source(settings) -> bytes:
         elif "# @att_ports" in line:
             att = settings.section("attachments")
             line = f"ATT = [port.{att['att1_port']}, port.{att['att2_port']}]   # @att_ports"
+        elif "# @left_sign" in line:
+            line = f"LEFT_SIGN = {-1 if hub_cfg.get('left_inverted', False) else 1}    # @left_sign"
+        elif "# @right_sign" in line:
+            line = f"RIGHT_SIGN = {-1 if hub_cfg.get('right_inverted', False) else 1}   # @right_sign"
+        elif "# @att_signs" in line:
+            att = settings.section("attachments")
+            signs = [-1 if att.get(f'att{i}_inverted', False) else 1 for i in (1, 2)]
+            line = f"ATT_SIGN = {signs}   # @att_signs"
         lines.append(line)
     return "\n".join(lines).encode("utf8")
 
@@ -264,9 +433,13 @@ class ReceiverClient:
         self.ready = asyncio.Event()
         self.telemetry: P.Telemetry | None = None
         self.last_rx = 0.0
+        self.last_telemetry = 0.0
+        self.telemetry_received = asyncio.Event()
+        self.ready_error = ""
         self.on_telemetry: Callable[[P.Telemetry], None] = lambda t: None
         self.on_event: Callable[[str], None] = lambda s: None
         self._acks: dict[tuple, asyncio.Future] = {}
+        self._telemetry_waiters = set()
         self.connected = False
         self.hub_name = ""
         self.battery = None
@@ -280,30 +453,66 @@ class ReceiverClient:
 
     def feed(self, data: bytes):
         for line in self.lines.feed(data):
-            self.last_rx = time.monotonic()
             msg = P.parse_line(line)
+            if msg is not None:
+                self.last_rx = time.monotonic()
             if isinstance(msg, P.Telemetry):
+                self.last_telemetry = time.monotonic()
                 self.telemetry = msg
-                self.on_telemetry(msg)
+                self.telemetry_received.set()
+                for fut in tuple(self._telemetry_waiters):
+                    if not fut.done():
+                        fut.set_result(msg)
+                self._notify(self.on_telemetry, msg)
             elif isinstance(msg, P.Ready):
+                self.ready_error = "" if msg.proto == P.PROTOCOL_VERSION else "incompatible receiver protocol"
                 self.ready.set()
-                self.on_event(f"Receiver ready (protocol {msg.proto})")
+                self._notify(self.on_event, f"Receiver ready (protocol {msg.proto})")
             elif isinstance(msg, P.Ack):
                 fut = self._acks.pop((msg.seq, msg.cmd), None)
                 if fut and not fut.done():
                     fut.set_result(True)
             elif isinstance(msg, P.HubError):
-                self.on_event(f"Hub: {msg.text}")
+                self._notify(self.on_event, f"Hub: {msg.text}")
+
+    @staticmethod
+    def _notify(callback, value):
+        try:
+            callback(value)
+        except Exception:
+            log.exception("receiver observer failed")
+
+    def _reset_receiver_state(self, reason="receiver stopped"):
+        self.ready.clear()
+        self.ready_error = ""
+        self.telemetry_received.clear()
+        self.telemetry = None
+        self.last_rx = self.last_telemetry = 0.0
+        self.lines = P.LineBuffer()
+        for fut in self._acks.values():
+            if not fut.done():
+                fut.set_exception(HubError(reason))
+        self._acks.clear()
+        for fut in self._telemetry_waiters:
+            if not fut.done():
+                fut.set_exception(HubError(reason))
+        self._telemetry_waiters.clear()
 
     async def _send_wait(self, text: str, seq: int, cmd: str, timeout: float) -> bool:
         fut = asyncio.get_running_loop().create_future()
         self._acks[(seq, cmd)] = fut
-        await self._send_text(text)
         try:
-            return await asyncio.wait_for(fut, timeout)
+            async with asyncio.timeout(timeout):
+                await self._send_text(text)
+                return await fut
         except asyncio.TimeoutError:
-            self._acks.pop((seq, cmd), None)
             return False
+        finally:
+            self._acks.pop((seq, cmd), None)
+            if not fut.done():
+                fut.cancel()
+            elif not fut.cancelled():
+                fut.exception()
 
     async def configure(self, max_dps: int, watchdog_ms: int, telemetry_ms: int) -> bool:
         s = self._next()
@@ -326,6 +535,28 @@ class ReceiverClient:
         s = self._next()
         return await self._send_wait(P.cmd_reset_attachments(s), s, "Y", 2.0)
 
+    async def reset_attachment(self, index: int) -> bool:
+        if type(index) is not int or index not in (0, 1):
+            raise ValueError("attachment index must be 0 or 1")
+        s = self._next()
+        return await self._send_wait(P.cmd_reset_attachments(s, index), s, "Y", 2.0)
+
+    async def request_telemetry(self, timeout: float = 1.5) -> P.Telemetry:
+        fut = asyncio.get_running_loop().create_future()
+        self._telemetry_waiters.add(fut)
+        try:
+            async with asyncio.timeout(timeout):
+                await self._send_text(P.cmd_get_telemetry(self._next()))
+                return await fut
+        except asyncio.TimeoutError:
+            raise HubError("fresh telemetry was not received") from None
+        finally:
+            self._telemetry_waiters.discard(fut)
+            if not fut.done():
+                fut.cancel()
+            elif not fut.cancelled():
+                fut.exception()
+
     async def heartbeat(self):
         await self._send_text(P.cmd_heartbeat(self._next()))
 
@@ -334,7 +565,7 @@ class ReceiverClient:
         return await self._send_wait(P.cmd_reset_gyro(s, 0), s, "Z", 3.0)
 
     def telemetry_age(self) -> float:
-        return time.monotonic() - self.last_rx if self.last_rx else 1e9
+        return time.monotonic() - self.last_telemetry if self.last_telemetry else 1e9
 
 
 class RealRobot(ReceiverClient):
@@ -347,12 +578,42 @@ class RealRobot(ReceiverClient):
         self.hub.on_tunnel = self.feed
         self.hub.on_console = lambda s: self.on_event(f"Hub console: {s.strip()}")
         self.hub.on_disconnect = self._lost
-        self.hub.on_program_stopped = lambda: self.on_event("Hub program stopped")
+        self.hub.on_program_stopped = self._program_stopped
         self.on_disconnect: Callable[[], None] = lambda: None
+        self.receiver_active = False
+        self._program_generation = 0
+        self._lifecycle_lock = asyncio.Lock()
+        self._program_slot = None
+        self.expected_hub_name = None
+
+    def invalidate_pending_program(self):
+        """Synchronous admission barrier, called before scheduling any STOP task."""
+        self._program_generation += 1
+
+    def _check_program(self, generation):
+        if generation != self._program_generation or not self.connected:
+            raise HubError("program start cancelled by stop or disconnect")
+
+    async def _start_program(self, slot, generation):
+        # Task-local admission survives one-argument start_program hooks and their awaits.
+        token = self.hub._start_guard.set(lambda: self._check_program(generation))
+        try:
+            self._check_program(generation)
+            await self.hub.start_program(slot)
+        finally:
+            self.hub._start_guard.reset(token)
+
+    def _program_stopped(self):
+        self.receiver_active = False
+        self._reset_receiver_state()
+        self._notify(self.on_event, "Hub program stopped")
 
     def _lost(self):
         self.connected = False
-        self.on_event("Bluetooth connection lost. The hub watchdog stops the motors.")
+        self.invalidate_pending_program()
+        self.receiver_active = False
+        self._reset_receiver_state("connection lost")
+        self._notify(self.on_event, "Bluetooth connection lost. The hub watchdog stops the motors.")
         self.on_disconnect()
 
     async def _send_text(self, text: str):
@@ -361,30 +622,64 @@ class RealRobot(ReceiverClient):
         await self.hub.send_tunnel(text.encode("ascii"))
 
     async def connect(self, progress=lambda msg: None):
+        try:
+            async with self._lifecycle_lock:
+                await self._connect(progress)
+        except BaseException:
+            await self.close()
+            raise
+
+    async def _connect(self, progress):
         hub_cfg = self.settings.section("hub")
         progress("Connecting over Bluetooth...")
         await self.hub.connect(hub_cfg["battery_interval_ms"])
         self.hub_name = self.hub.hub_name
+        if self.expected_hub_name is not None and self.hub_name != self.expected_hub_name:
+            raise HubError(f"Found hub {self.hub_name!r}, expected {self.expected_hub_name!r}; no program was changed")
         progress(f"Connected to {self.hub_name} (firmware {self.hub.info.firmware})")
         self.connected = True
+        generation = self._program_generation
         slot = int(hub_cfg["receiver_slot"])
         if hub_cfg["upload_receiver_on_connect"]:
+            progress(f"Preparing receiver slot {slot}...")
+            try:
+                await self.hub.stop_program(slot)
+            except ProgramStopRejected:
+                # STOP may NACK when no program is active in this slot. This is
+                # only preparation: upload, START, READY, config and telemetry
+                # must still succeed before the controller enables driving.
+                progress("Preparatory STOP was not acknowledged (the hub may already be idle). "
+                         "Checking receiver upload/start; controls remain disabled.")
+            self._check_program(generation)
             progress(f"Uploading receiver to slot {slot}...")
-            await self.hub.stop_program(slot)
             await self.hub.upload(receiver_source(self.settings), slot)
+            self._check_program(generation)
         progress(f"Starting receiver in slot {slot}...")
-        self.ready.clear()
-        await self.hub.start_program(slot)
+        self._reset_receiver_state()
+        await self._start_program(slot, generation)
+        self._check_program(generation)
+        await self._receiver_handshake(generation)
+        progress("Receiver running. Controls enabled.")
+
+    async def _receiver_handshake(self, generation):
+        hub_cfg = self.settings.section("hub")
         try:
             await asyncio.wait_for(self.ready.wait(), 6.0)
         except asyncio.TimeoutError:
             raise HubError("receiver did not report READY. Check the hub screen/console; "
-                           "the tunnel API may be unavailable on this firmware.") from None
+                            "the tunnel API may be unavailable on this firmware.") from None
+        self._check_program(generation)
+        if self.ready_error:
+            raise HubError(self.ready_error)
         cal = self.settings.cal
         max_dps = self.settings.pct_to_dps(cal["MAX_DRIVE_PCT"])
         if not await self.configure(max_dps, hub_cfg["watchdog_ms"], hub_cfg["telemetry_ms"]):
             raise HubError("receiver did not confirm its safety settings")
-        progress("Receiver running. Controls enabled.")
+        self._check_program(generation)
+        await asyncio.wait_for(self.telemetry_received.wait(), 2.0)
+        self._check_program(generation)
+        self.receiver_active = True
+        self._program_slot = None
 
     @property
     def battery_level(self):
@@ -392,35 +687,84 @@ class RealRobot(ReceiverClient):
 
     async def run_program(self, source: bytes, slot: int):
         """Explicit 'run on robot': stop receiver, upload, start. Never automatic."""
-        recv_slot = int(self.settings.section("hub")["receiver_slot"])
         try:
-            await self.stop(wait=True)
-        except HubError:
-            pass
-        await self.hub.stop_program(recv_slot)
-        self.ready.clear()
-        await self.hub.upload(source, slot)
-        await self.hub.start_program(slot)
+            await self._run_program(source, slot)
+        except asyncio.CancelledError:
+            self.invalidate_pending_program()
+            try:
+                await self.stop_program(slot)
+            except Exception:
+                log.exception("cancelled program start STOP was not confirmed")
+            raise
+
+    async def _run_program(self, source: bytes, slot: int):
+        generation = self._program_generation
+        async with self._lifecycle_lock:
+            self._check_program(generation)
+            if not self.receiver_active:
+                raise HubError("restart receiver before running another program")
+            self._program_slot = slot
+            if not await self.stop(wait=True):
+                raise HubError("receiver STOP was not confirmed; program not started")
+            self._check_program(generation)
+            recv_slot = int(self.settings.section("hub")["receiver_slot"])
+            await self.hub.stop_program(recv_slot)
+            self._check_program(generation)
+            self.receiver_active = False
+            self._reset_receiver_state()
+            await self.hub.upload(source, slot)
+            self._check_program(generation)
+            await self._start_program(slot, generation)
+            if generation != self._program_generation:
+                await self.hub.stop_program(slot)
+                raise HubError("program start cancelled by stop")
 
     async def stop_program(self, slot: int):
-        await self.hub.stop_program(slot)
+        self.invalidate_pending_program()
+        self.receiver_active = False
+        self._reset_receiver_state()
+        return await self.hub.stop_program(slot)
+
+    async def stop_all(self, wait=True):
+        self.invalidate_pending_program()
+        if self._program_slot is not None or not self.receiver_active:
+            slot = self._program_slot
+            if slot is None:
+                slot = int(self.settings.section("hub")["receiver_slot"])
+            return await self.stop_program(slot)
+        return await self.stop(wait=wait)
 
     async def restart_receiver(self):
-        slot = int(self.settings.section("hub")["receiver_slot"])
-        self.ready.clear()
-        await self.hub.start_program(slot)
-        await asyncio.wait_for(self.ready.wait(), 6.0)
-        hub_cfg = self.settings.section("hub")
-        await self.configure(self.settings.pct_to_dps(self.settings.cal["MAX_DRIVE_PCT"]),
-                             hub_cfg["watchdog_ms"], hub_cfg["telemetry_ms"])
+        generation = self._program_generation
+        async with self._lifecycle_lock:
+            self._check_program(generation)
+            self.receiver_active = False
+            slot = int(self.settings.section("hub")["receiver_slot"])
+            await self.hub.stop_program(self._program_slot if self._program_slot is not None else slot)
+            self._check_program(generation)
+            self._reset_receiver_state()
+            try:
+                await self._start_program(slot, generation)
+                self._check_program(generation)
+                await self._receiver_handshake(generation)
+            except BaseException:
+                self.receiver_active = False
+                self._reset_receiver_state()
+                await self.hub.stop_program(slot)
+                raise
 
     async def close(self):
-        if self.connected:
-            try:
-                await self.stop()
-                await asyncio.sleep(0.05)
-                await self.stop()
-            except Exception:
-                pass
-        self.connected = False
-        await self.hub.close()
+        self.invalidate_pending_program()
+        try:
+            if self.connected:
+                slot = self._program_slot
+                if slot is None:
+                    slot = int(self.settings.section("hub")["receiver_slot"])
+                await self.hub.stop_program(slot)
+        except Exception:
+            log.exception("program STOP during close was not confirmed")
+        finally:
+            self.connected = False
+            self.receiver_active = False
+            self._reset_receiver_state("robot closed")
+            await self.hub.close()

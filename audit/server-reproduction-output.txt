@@ -1,0 +1,7 @@
+S10-01: foreign Origin WebSocket controls accepted; foreign Host HTTP accepted
+S10-02: GET/HEAD/OPTIONS/DELETE all executed route_new
+S10-03: malformed JSON escaped error handling and returned text/plain 500
+S10-04: E-stop was not dispatched until awaited recording preparation released
+S10-05: closing an idle observer issued a global robot stop
+S10-06: 200 telemetry broadcasts created 200 simultaneously blocked send tasks
+6/6 baseline server findings reproduced; all local clients/tasks closed.

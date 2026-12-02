@@ -1,41 +1,68 @@
 @echo off
-setlocal
-cd /d "%~dp0\.."
+setlocal EnableExtensions DisableDelayedExpansion
+pushd "%~dp0\.."
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" goto root_failed
 echo ============================================================
 echo  FLL Drive Recorder - one-time install
 echo ============================================================
+if exist ".venv" goto checkvenv
 set "PY="
-where py >nul 2>nul
-if not errorlevel 1 set "PY=py -3"
-if defined PY goto havepy
-where python >nul 2>nul
-if not errorlevel 1 set "PY=python"
-:havepy
-if not defined PY (
-  echo Python was not found.
-  echo Install Python 3.12 from https://www.python.org/downloads/
-  echo and tick "Add python.exe to PATH" in the installer. Then run this again.
-  pause
-  exit /b 1
-)
-%PY% -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)"
-if errorlevel 1 (
-  echo Python 3.10 or newer is needed. Install Python 3.12 from python.org.
-  pause
-  exit /b 1
-)
-if not exist ".venv\Scripts\python.exe" (
-  echo Creating a private Python environment in .venv ...
-  %PY% -m venv .venv
-  if errorlevel 1 ( echo Could not create .venv & pause & exit /b 1 )
-)
+py -3 -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>nul
+if "%ERRORLEVEL%"=="0" set "PY=py -3"
+if defined PY goto createvenv
+python -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>nul
+if "%ERRORLEVEL%"=="0" set "PY=python"
+if not defined PY goto missing_python
+:createvenv
+echo Creating a private Python environment in .venv ...
+%PY% -m venv .venv
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" goto creation_failed
+:checkvenv
+if not exist ".venv\Scripts\python.exe" goto invalid_venv
+".venv\Scripts\python.exe" -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>nul
+if not "%ERRORLEVEL%"=="0" goto invalid_venv
 echo Installing packages (needs internet, about 1 minute) ...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" goto package_failed
 ".venv\Scripts\python.exe" -m pip install -r requirements-dev.txt
-if errorlevel 1 ( echo Package install failed. Check your internet connection. & pause & exit /b 1 )
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" goto package_failed
 echo.
 echo Running the self-tests (simulator only, no robot needed) ...
 ".venv\Scripts\python.exe" -m pytest -q
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" goto tests_failed
 echo.
 echo Install finished. Start the app with scripts\run.bat
+goto cleanup
+:missing_python
+echo Python 3.11 or newer was not found via py -3 or python.
+echo Install it from https://www.python.org/downloads/ and enable Add python.exe to PATH.
+set "RESULT=1"
+goto cleanup
+:invalid_venv
+echo The existing .venv needs a working Python 3.11 or newer interpreter.
+echo Repair: close the app, back up and move .venv aside, then rerun scripts\install.bat.
+echo Install Python 3.11 or newer first if needed. No environment was replaced.
+set "RESULT=1"
+goto cleanup
+:creation_failed
+echo Could not create .venv. Check Python's venv support and directory permissions.
+echo Back up and move any partial .venv aside before retrying.
+goto cleanup
+:package_failed
+echo Package install failed. Review the errors above.
+goto cleanup
+:tests_failed
+echo Self-tests failed. Review the errors above.
+:cleanup
+popd
+goto finish
+:root_failed
+echo Could not open the project directory.
+:finish
 pause
+exit /b %RESULT%

@@ -11,7 +11,7 @@ Laptop -> hub
   Z <seq> <yaw_raw>                                stop, settle 200 ms, reset_yaw(yaw_raw)
   G <seq>                                          send telemetry now
   M <seq> <n> <dps>                                attachment n (0 or 1): run at dps, 0 = stop (HOLD)
-  Y <seq>                                          attachment positions: reset_relative_position(.., 0)
+  Y <seq> [n]                                      zero both attachment encoders, or only n (0 or 1)
 
 Hub -> laptop
   READY <proto> <watchdog_ms> <max_dps>
@@ -21,7 +21,8 @@ Hub -> laptop
 
 yaw_raw is motion_sensor.tilt_angles()[0] in decidegrees, exactly what your
 getYaw() reads. getYaw() = yaw_raw / 10 * -1.
-pos_left / pos_right are motor.relative_position() of the left/right ports.
+pos_left / pos_right are motor.relative_position() of the left/right ports,
+normalized by their configured inversion signs. Velocities are logical too.
 
 att1/att2 are motor.relative_position() of the attachment ports, or
 NO_MOTOR if nothing is plugged in there.
@@ -32,7 +33,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2  # Per-attachment zeroing and logical direction normalization.
 
 STATE_IDLE = 0
 STATE_DRIVING = 1
@@ -74,8 +75,10 @@ def cmd_attachment(seq: int, index: int, dps: int) -> str:
     return f"M {seq} {int(index)} {int(dps)}\n"
 
 
-def cmd_reset_attachments(seq: int) -> str:
-    return f"Y {seq}\n"
+def cmd_reset_attachments(seq: int, index: int | None = None) -> str:
+    if index is not None and (type(index) is not int or index not in (0, 1)):
+        raise ValueError("attachment index must be 0 or 1")
+    return f"Y {seq}" + (f" {index}" if index is not None else "") + "\n"
 
 
 @dataclass
@@ -123,8 +126,11 @@ def parse_line(line: str):
     tag = parts[0]
     try:
         if tag == "T" and len(parts) in (9, 11):
-            return Telemetry(*[int(p) for p in parts[1:]])
-        if tag == "READY" and len(parts) >= 4:
+            sample = Telemetry(*[int(p) for p in parts[1:]])
+            if sample.state not in STATE_NAMES or abs(sample.left_dps) > HARD_MAX_DPS or abs(sample.right_dps) > HARD_MAX_DPS:
+                return None
+            return sample
+        if tag == "READY" and len(parts) == 4:
             return Ready(int(parts[1]), int(parts[2]), int(parts[3]))
         if tag == "A" and len(parts) == 3:
             return Ack(int(parts[1]), parts[2])
@@ -141,11 +147,20 @@ class LineBuffer:
     def __init__(self, limit: int = 4096):
         self.buf = ""
         self.limit = limit
+        self.discarding = False
 
     def feed(self, data: bytes) -> list[str]:
-        self.buf += data.decode("utf8", errors="replace")
-        if len(self.buf) > self.limit:  # garbage protection
-            self.buf = self.buf[-self.limit:]
-        lines = self.buf.split("\n")
-        self.buf = lines.pop()
-        return [ln for ln in (s.strip() for s in lines) if ln]
+        lines = []
+        for piece in data.decode("utf8", errors="replace").splitlines(keepends=True):
+            terminated = piece.endswith("\n")
+            if not self.discarding:
+                self.buf += piece
+                if len(self.buf) > self.limit:
+                    self.buf = ""
+                    self.discarding = True
+            if terminated:
+                if not self.discarding and self.buf.strip():
+                    lines.append(self.buf.strip())
+                self.buf = ""
+                self.discarding = False
+        return lines

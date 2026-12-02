@@ -1,0 +1,13 @@
+REPRODUCED C01: program started after acknowledged STOP during upload
+REPRODUCED C02: restart returned success; requested cap=110 dps, actual=300 dps
+REPRODUCED C03: negative STOP status ignored; simulated motor targets remain 300/300
+REPRODUCED C04: upload A returned success, B rejected byte 0, neither slot committed
+REPRODUCED C05: valid reply lost after timeout; official/receiver cancel and send leaks confirmed
+REPRODUCED C06: both official and receiver requests exceed 5x timeout inside send
+REPRODUCED C07: disconnect/close retain READY, pending requests, telemetry and partial buffers
+REPRODUCED C08: malformed tunnel and throwing observer each discard a valid trailing response
+REPRODUCED C09: garbage, READY, ACK and error lines each refresh unchanged telemetry
+REPRODUCED C10: 10 ms event-loop timer blocked by serial write for 85.3 ms
+REPRODUCED C11: dead program retained/rejects upload; closed fake still answers requests
+
+11/11 findings reproduced; 0 failures. No physical hardware used.

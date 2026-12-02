@@ -4,6 +4,7 @@ The exported program (your real PID file + the generated route) is executed
 against the same physics model. The robot should end where the recording
 ended. This checks the conversion logic; it is not a test of the real robot.
 """
+import ast
 import math
 
 import pytest
@@ -118,12 +119,19 @@ def test_recorded_attachment_replays(settings, pid_source):
     hub.run(5.0)
     route, _ = hub.record_route(start_after=0.3)
     kinds = [m.type for m in route.movements]
-    assert kinds == ["forward", "attachment"]        # the two key presses merge into one move
-    att = route.movements[1]
+    assert kinds == ["forward", "attachment", "attachment"]  # opposite directions are separate actions
+    extension, att = route.movements[1:]
+    assert extension.position > att.position > 0
     true_c = hub.physics.raw_position(2)
     assert att.port == "C" and abs(att.position - true_c) <= 2
     program = build_program(pid_source, route, settings).text
-    assert "resetAttachment(port.C)" in program and f"attachmentTo(port.C, {att.position}, 40)" in program
+    calls = [node for node in ast.walk(ast.parse(program)) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "attachmentTo"]
+    targets = [(call.args[1].value, call.args[2].value) for call in calls if len(call.args) >= 3
+               and isinstance(call.args[1], ast.Constant) and isinstance(call.args[2], ast.Constant)]
+    assert (extension.position, 40) in targets
+    assert (att.position, 40) in targets
+    assert "resetAttachment(port.C)" in program
     res = simulate_program(program + "\nprint(motor.relative_position(port.C))\n", settings)
     assert res["status"] == "finished", res["error"]
     assert abs(int(res["console"][-1]) - att.position) <= 3      # your attachmentTo got there

@@ -17,7 +17,7 @@ def speeds_at(hub, t):
 def test_ready_and_telemetry_format(settings):
     hub = VirtualHub(settings)
     hub.run(0.5)
-    assert hub.received[0][1].startswith("READY 1 ")
+    assert hub.received[0][1].startswith(f"READY {P.PROTOCOL_VERSION} ")
     tel = hub.telemetry()
     assert len(tel) >= 8                      # every 50 ms
     assert all(isinstance(m, P.Telemetry) for _, m in tel)
@@ -138,3 +138,173 @@ def test_old_telemetry_format_still_parses():
     assert t.att1 == P.NO_MOTOR
     t = P.parse_line("T 1 2 3 4 5 0 0 0 90 -12")
     assert (t.att1, t.att2) == (90, -12)
+
+
+def test_stop_survives_overflow_and_clears_queued_motion(settings):
+    hub = VirtualHub(settings)
+    hub.at(.1, "D 1 300 300 800\n")
+    hub.at(.2, "D 2 400 400 800\nS 3\n" + "".join(f"H {i}\n" for i in range(4, 44)))
+    hub.run(.6)
+    assert any(line == "A 3 S" for _, line in hub.received)
+    assert all(t.left_dps == t.right_dps == 0 for when, t in hub.telemetry() if when > .25)
+
+
+def test_reset_backlog_never_replays_old_motion(settings):
+    hub = VirtualHub(settings)
+    hub.at(.1, "Z 1 0\nZ 2 0\nZ 3 0\nD 4 300 300 800\nM 5 0 400\n")
+    hub.run(1.1)
+    assert all(t.left_dps == t.right_dps == 0 and t.att1 == 0 for _, t in hub.telemetry())
+
+
+def test_stop_interrupts_gyro_settling_promptly(settings):
+    hub = VirtualHub(settings)
+    hub.at(.1, "Z 1 0\n")
+    hub.at(.12, "S 2\n")
+    hub.run(.5)
+    assert any(line == "A 2 S" and when < .17 for when, line in hub.received)
+    assert not any(line == "A 1 Z" for _, line in hub.received)
+
+
+def test_live_cap_is_enforced_before_ack(settings):
+    hub = VirtualHub(settings)
+    hub.at(.1, "D 1 400 -400 800\n")
+    hub.at(.2, "C 2 100 500 50\n")
+    hub.at(.3, "C 3 0 500 50\n")
+    hub.run(.45)
+    assert speeds_at(hub, .26)[:2] == (100, -100)
+    assert speeds_at(hub, .4)[:2] == (0, 0)
+    assert {"A 2 C", "A 3 C"} <= {line for _, line in hub.received}
+
+
+def test_unknown_commands_do_not_extend_watchdog_lease(settings):
+    hub = VirtualHub(settings)
+    hub.at(.1, "D 1 300 300 800\n")
+    for i in range(2, 12):
+        hub.at(i / 10, f"UNKNOWN {i}\n")
+    hub.run(1.2)
+    assert speeds_at(hub, .8)[:2] == (0, 0)
+    assert any(line == "E watchdog" for _, line in hub.received)
+
+
+def test_invalid_attachment_index_never_selects_a_motor(settings):
+    hub = VirtualHub(settings)
+    hub.at(.1, "M 1 -1 300\nM 2 2 300\nM 3 99 -300\n")
+    hub.run(.4)
+    assert all(t.att1 == t.att2 == 0 for _, t in hub.telemetry())
+    assert sum("invalid attachment index" in line for _, line in hub.received) == 3
+
+
+def test_fragmented_command_waits_for_newline(settings):
+    hub = VirtualHub(settings)
+    hub.at(.1, "M 1 0 3")
+    hub.at(.2, "00\n")
+    hub.run(.4)
+    assert all(t.att1 == 0 for when, t in hub.telemetry() if when < .2)
+    assert 40 < hub.telemetry()[-1][1].att1 < 65
+
+
+def test_stop_failure_keeps_obligation_and_retries_all_ports(settings):
+    hub = VirtualHub(settings)
+    original = hub.runtime.modules["motor"].stop
+    failed = []
+    attempts = []
+
+    def one_failure(port, *, stop):
+        attempts.append((hub.clock.now(), port))
+        if port == 2 and hub.clock.now() > .2 and not failed:
+            failed.append(port)
+            raise OSError("injected stop failure")
+        return original(port, stop=stop)
+
+    hub.runtime.modules["motor"].stop = one_failure
+    hub.at(.1, "M 1 0 300\nM 2 1 300\n")
+    hub.at(.21, "S 3\n")
+    hub.at(.3, "S 4\n")
+    hub.run(.5)
+    assert not any(line == "A 3 S" for _, line in hub.received)
+    assert any(line == "A 4 S" for _, line in hub.received)
+    assert sum(port == 2 and when > .2 for when, port in attempts) >= 2
+    assert any(port == 3 and .2 < when < .3 for when, port in attempts)
+    assert hub.physics.attach[2]["vel"] == hub.physics.attach[3]["vel"] == 0
+
+
+def test_pair_stop_failure_does_not_skip_attachments(settings):
+    hub = VirtualHub(settings)
+    original = hub.runtime.modules["motor_pair"].stop
+
+    def fail_pair(*args, **kwargs):
+        if hub.clock.now() > .2:
+            raise OSError("pair failed")
+        return original(*args, **kwargs)
+
+    hub.runtime.modules["motor_pair"].stop = fail_pair
+    hub.at(.1, "M 1 0 300\nM 2 1 300\nD 3 300 300 800\n")
+    hub.at(.22, "S 4\n")
+    hub.run(.5)
+    assert hub.physics.attach[2]["vel"] == hub.physics.attach[3]["vel"] == 0
+    assert speeds_at(hub, .4)[:2] == (0, 0)
+
+
+def test_encoder_read_failure_stops_healthy_motors(settings):
+    hub = VirtualHub(settings)
+    original = hub.runtime.modules["motor"].relative_position
+
+    def fail_read(port):
+        if port == 5 and hub.clock.now() > .2:
+            raise OSError("encoder disconnected")
+        return original(port)
+
+    hub.runtime.modules["motor"].relative_position = fail_read
+    hub.at(.1, "D 1 300 300 800\nM 2 0 300\n")
+    hub.run(.5)
+    assert hub.physics.target == [0, 0] and hub.physics.attach[2]["vel"] == 0
+    assert any("encoder disconnected" in line for _, line in hub.received)
+
+
+def test_reset_failure_does_not_ack_success(settings):
+    hub = VirtualHub(settings)
+    original = hub.runtime.modules["motor"].reset_relative_position
+
+    def fail_reset(port, position):
+        if port == 2:
+            raise OSError("reset failed")
+        return original(port, position)
+
+    hub.runtime.modules["motor"].reset_relative_position = fail_reset
+    hub.at(.1, "M 1 0 300\n")
+    hub.at(.3, "Y 2\n")
+    hub.run(.5)
+    assert not any(line == "A 2 Y" for _, line in hub.received)
+    assert hub.telemetry()[-1][1].att1 > 0
+
+
+def test_single_attachment_reset_and_inversion_use_logical_frame(settings):
+    settings.section("hub")["left_inverted"] = True
+    settings.section("attachments")["att1_inverted"] = True
+    hub = VirtualHub(settings)
+    physical = []
+    hub.at(.1, "D 1 300 200 800\nM 2 0 300\nM 3 1 300\n")
+    hub.clock.schedule(.25, lambda: physical.append((list(hub.physics.target), hub.physics.attach[2]["vel"])))
+    hub.at(.3, "Y 4 0\n")
+    hub.run(.5)
+    assert physical == [([-300, 200], -300)]
+    before = min(hub.telemetry(), key=lambda row: abs(row[0] - .25))[1]
+    assert (before.left_dps, before.right_dps) == (300, 200) and before.att1 > 0
+    assert hub.telemetry()[-1][1].att1 == 0 and hub.telemetry()[-1][1].att2 > before.att2
+    assert any(line == "A 4 Y" for _, line in hub.received)
+
+
+def test_acceleration_only_update_reaches_motor_api(settings):
+    hub = VirtualHub(settings)
+    observed = []
+    original = hub.runtime.modules["motor_pair"].move_tank
+
+    def capture(*args, **kwargs):
+        observed.append(kwargs["acceleration"])
+        return original(*args, **kwargs)
+
+    hub.runtime.modules["motor_pair"].move_tank = capture
+    hub.at(.1, "D 1 300 300 100\n")
+    hub.at(.2, "D 2 300 300 2000\n")
+    hub.run(.4)
+    assert observed == [100, 2000]

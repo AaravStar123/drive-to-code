@@ -1,0 +1,8 @@
+REPRODUCED C01: {"estop": true, "last_flow": ["start", 18], "targets": [275.0, 275.0]}
+REPRODUCED C02: {"estop": true, "flow": [["stop", 18], ["start", 18]], "targets": [275.0, 275.0]}
+REPRODUCED C03: {"esc_extra_cm": 8.17, "focus_loss_targets": [275.0, 275.0], "shutdown_status": "disconnected", "program_alive_after_shutdown": true, "new_program_flow": []}
+REPRODUCED C04: {"wire": ["M 2 0 400", "S 3", "D 4 275 275 800"], "estop": true, "post_stop_targets": [275.0, 275.0], "targets_after_next_tick": [0.0, 0.0]}
+REPRODUCED C05: {"transitions": ["link_lost", "connected"], "telemetry_unchanged": true, "dropped_telemetry": 23, "targets": [275.0, 275.0]}
+REPRODUCED C06a: {"replacement_was_connected": true, "final_status": "disconnected", "robot": null, "replacement_closed": true}
+REPRODUCED C06b: {"status": "connected", "robot": null, "controls_enabled": true, "mode": "none"}
+7/7 cases reproduced (C01-C06); all owned tasks and workers cleaned up.

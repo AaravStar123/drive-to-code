@@ -1,0 +1,202 @@
+
+Running pid (1 examples)
+pid: example 2
+PID-01 [] {'status': 'timeout', 'error': 'simulated program ran longer than 5 s', 'seconds': 5.0, 'final': (3.16, 40.46, 5.69), 'console': []}
+PID-02 forward False [220.0, 220.0] [0.0, 0.0]
+PID-02 forward True [220.0, 220.0] [0.0, 0.0]
+PID-02 pivot_right False [220.0, -220.0] [0.0, 0.0]
+PID-03 [('attachment', 1800), ('forward', 0)] [] {'status': 'finished', 'error': '', 'seconds': 4.2, 'final': (0.0, 10.35, 0.0), 'console': ['attachment timed out at 1200 target was 1800', '1201']}
+PID-04 forward 5 [(55, 55), (120, 120)]
+PID-04 forward 10 [(110, 110), (120, 120)]
+PID-04 reverse 5 [(-120, -120), (-55, -55)]
+PID-05 recorded (22, -22) pct 2 replayed [(50, -50)]
+PID-06 {'distance_cm': 0.01, 'slow': True} [] {'status': 'error', 'error': 'ZeroDivisionError: division by zero', 'seconds': 0.2, 'final': (0.0, 0.0, 0.0), 'console': []}
+PID-06 {'speed': 0.1} [] {'status': 'timeout', 'error': 'simulated program ran longer than 3 s', 'seconds': 3.0, 'final': (0.0, 0.0, 0.0), 'console': []}
+PID-07 manual 200 replay [(2, 200, 400)] mismatches {}
+
+Running protocol (6 examples)
+protocol: example 1
+1000000 1000000 0
+protocol: example 2
+['0d00'] True 0
+[b'A\x00']
+b'hello'
+protocol: example 3
+b'A 7 S\n' Ack(seq=7, cmd='S')
+DeviceState(battery=87, imu=None, motors={})
+DeviceState(battery=87, imu=None, motors={})
+protocol: example 4
+32 error unpack requires a buffer of 2 bytes [] 0
+3c error unpack requires a buffer of 2 bytes [] 0
+protocol: example 5
+683 '1 S' 1000
+['A 7 S'] [Ack(seq=7, cmd='S')]
+protocol: example 6
+(1, 1450705408)
+0c610001000278563412
+
+Running route (11 examples)
+route: example 1
+route: example 2
+['resetGyro()', 'gyroArc(10, 4, 25, 0)']
+['resetGyro()']
+[('forward', 0.0)]
+route: example 3
+['resetGyro()', 'gyroArc(80.4, 45.2, 25, 45)']
+['resetGyro()', 'doubleTurn(45, right, 25)', 'gyroDrive(28.3, 25, 45)', 'doubleTurn(90, right, 25)']
+route: example 4
+90
+['resetGyro()', 'doubleTurn(45, right, 25)', 'gyroDrive(10, 25, 90)']
+route: example 5
+AttributeError 'NoneType' object has no attribute 'get'
+Bad import False False
+route: example 6
+ValueError cannot convert float NaN to integer
+nan
+True
+route: example 7
+0.1 ['resetGyro()', 'gyroDrive(10, 0, 0)']
+timeout simulated program ran longer than 2 s
+route: example 8
+['resetGyro()', 'resetAttachment(port.AB)', 'attachmentTo(port.AB, 90, 25)']
+error AttributeError: 'types.SimpleNamespace' object has no attribute 'AB'
+route: example 9
+B True
+A
+route: example 10
+[(5.0, 0.0), (10.0, 4.0)]
+route: example 11
+5.0 20
+10.0 20
+
+Running settings (10 examples)
+settings: example 1
+settings: example 2
+['AUTONOMOUS ROUTE EXECUTED']
+settings: example 3
+call(440, 500, 50)
+True
+5 4
+settings: example 4
+drive and attachment ports must all be different
+400 2000
+False
+settings: example 5
+settings: example 6
+1.5 'float' object cannot be interpreted as an integer
+1.0 'float' object cannot be interpreted as an integer
+18.9 18
+settings: example 7
+['codegen.function_name: recorded_run -> class']
+SyntaxError invalid syntax (exported_program.py, line 379)
+['codegen.function_name: recorded_run -> main']
+error RecursionError: maximum recursion depth exceeded
+settings: example 8
+['simulator.track_cm: 11.2 -> 0.0']
+ZeroDivisionError division by zero
+1 5 5.0
+settings: example 9
+['calibration.DEG_PER_CM: 18.95 -> 0']
+'0'
+settings: example 10
+Connecting to offline-fake...
+0
+
+Running receiver (1 examples)
+receiver: example 1
+All reported offline reproductions confirmed.
+
+Running codegen (11 examples)
+codegen: example 1
+codegen: example 2
+main {'status': 'error', 'error': 'RecursionError: maximum recursion depth exceeded', 'seconds': 0.0, 'final': (0.0, 0.0, 0.0), 'console': []}
+gyroArc {'status': 'error', 'error': 'TypeError: gyroArc() takes 0 positional arguments but 4 were given', 'seconds': 0.2, 'final': (0.0, 0.0, 0.0), 'console': []}
+time {'status': 'error', 'error': "AttributeError: 'function' object has no attribute 'sleep_ms'", 'seconds': 0.0, 'final': (0.0, 0.0, 0.0), 'console': []}
+port {'status': 'error', 'error': "AttributeError: 'function' object has no attribute 'F'", 'seconds': 0.2, 'final': (0.0, 0.0, 0.0), 'console': []}
+drive {'status': 'error', 'error': "AttributeError: 'function' object has no attribute 'move_tank'", 'seconds': 0.2, 'final': (0.0, 0.0, 0.0), 'console': []}
+int {'status': 'error', 'error': 'TypeError: int() takes 0 positional arguments but 1 was given', 'seconds': 0.2, 'final': (0.0, 0.0, 0.0), 'console': []}
+codegen: example 3
+[(118.7, 48.3, 0.0, 360.4, 360)]
+0.01714584378397387 1.4102293997213862 360.39029116273383
+[]
+{'status': 'finished', 'error': '', 'seconds': 9.99, 'final': (13.9, 117.34, 6.94), 'console': []}
+codegen: example 4
+{'status': 'timeout', 'error': 'simulated program ran longer than 3 s', 'seconds': 3.0, 'final': (2.82, 30.15, 5.69), 'console': []}
+codegen: example 8
+[]
+{'status': 'finished', 'error': '', 'seconds': 10.09, 'final': (-28.27, -113.21, 0.06), 'console': []}
+codegen: example 9
+duplicate 'DEG_PER_CM = 19.4    # EXPORT CHANGED from 20 (FLL Drive Recorder settings)\nDEG_PER_CM = 20\n' ['DEG_PER_CM: 20 -> 19.4 (your PID file was NOT changed)']
+string 'DOC = """\nDEG_PER_CM = 19.4    # EXPORT CHANGED from 18.95 (FLL Drive Recorder settings)\n"""\nDEG_PER_CM = 18.95\n' ['DEG_PER_CM: 18.95 -> 19.4 (your PID file was NOT changed)']
+multiline 'DEG_PER_CM = 19.4    # EXPORT CHANGED from 18.95 (FLL Drive Recorder settings)\n)\n' ['DEG_PER_CM: 18.95 -> 19.4 (your PID file was NOT changed)']
+semicolon 'DEG_PER_CM = 19.4    # EXPORT CHANGED from 18.95 (FLL Drive Recorder settings)' ['DEG_PER_CM: 18.95 -> 19.4 (your PID file was NOT changed)']
+codegen: example 10
+codegen: example 11
+# Generated by FLL Drive Recorder on 2026-12-01 12:35
+# Route: audit
+# Distances = recorded port F encoder degrees / DEG_PER_CM (18.95). Headings = recorded gyro (getYaw frame).
+def recorded_run():
+    resetGyro()
+    gyroDrive(5, 0, 0)  # #1 Forward, 5 cm
+ []
+{'status': 'timeout', 'error': 'simulated program ran longer than 1 s', 'seconds': 1.0, 'final': (0.0, 0.0, 0.0), 'console': []}
+# Generated by FLL Drive Recorder on 2026-12-01 12:35
+# Route: audit
+# Distances = recorded port F encoder degrees / DEG_PER_CM (18.95). Headings = recorded gyro (getYaw frame).
+def recorded_run():
+    resetGyro()
+    gyroDrive(5, 0, 0)  # #1 Forward, 5 cm
+ []
+{'status': 'timeout', 'error': 'simulated program ran longer than 1 s', 'seconds': 1.0, 'final': (0.0, 0.0, 0.0), 'console': []}
+# Generated by FLL Drive Recorder on 2026-12-01 12:35
+# Route: audit
+# Distances = recorded port F encoder degrees / DEG_PER_CM (18.95). Headings = recorded gyro (getYaw frame).
+def recorded_run():
+    resetGyro()
+    gyroDrive(5, 0, 0)  # #1 Forward, 5 cm
+ []
+{'status': 'timeout', 'error': 'simulated program ran longer than 1 s', 'seconds': 1.0, 'final': (0.0, 0.0, 0.0), 'console': []}
+{'status': 'error', 'error': 'ZeroDivisionError: division by zero', 'seconds': 0.2, 'final': (0.0, 0.0, 0.0), 'console': []}
+codegen: example 12
+{'status': 'finished', 'error': '', 'seconds': 3.69, 'final': (0.0, 5.21, 0.0), 'console': ['attachment timed out at 1200 target was 2000', '1201']}
+codegen: example 13
+{'status': 'finished', 'error': '', 'seconds': 0.2, 'final': (0.0, 0.0, 0.0), 'console': ['INJECTED', 'INJECTED']}
+codegen: example 14
+{'status': 'error', 'error': "NameError: name 'gyroArc' is not defined", 'seconds': 0.2, 'final': (0.0, 0.0, 0.0), 'console': []}
+
+Running simulator (13 examples)
+simulator: example 1
+simulator: example 2
+Preview failed to terminate; test child killed
+Preview failed to terminate; test child killed
+Preview failed to terminate; test child killed
+simulator: example 3
+timeout 10.0 10.293 503
+simulator: example 4
+(0.0, 0.0, 0.0)
+(0.0, 13.7, 0.0)
+simulator: example 5
+2.0 ['first start 0', 'first end 1000', 'second start 1001', 'second end 2002']
+simulator: example 6
+error TypeError: 'NoneType' object can't be awaited
+simulator: example 7
+['0'] [0.0, 0.0] {'pos': 360.18000000000825, 'target': None, 'vel': 360} (0.0, 0.0, 0.0)
+simulator: example 8
+['0'] {'pos': 90.0, 'target': 90, 'vel': 180}
+simulator: example 9
+['90 0 0'] {'pos': 90.0900000000008, 'target': None, 'vel': 180}
+simulator: example 10
+2 3 13.472295514512124 {}
+simulator: example 11
+[0.0, 0.0] [10000.0, 10000.0]
+simulator: example 12
+True Simulator running. [440.0, 440.0]
+simulator: example 13
+True False True True
+
+Running recorder (3 examples)
+recorder: example 1
+recorder: example 2
+recorder: example 3
+
+Completed 8 report groups successfully.

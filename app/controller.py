@@ -11,20 +11,22 @@ Safety rules implemented here (plus the hub-side watchdog in receiver.py):
 from __future__ import annotations
 
 import asyncio
+import copy
 import datetime as dt
 import logging
 import re
 import time
-from pathlib import Path
+import uuid
 from typing import Callable
 
+from hub.protocol import NO_MOTOR, Telemetry
+
 from .code_generator import build_program, generate_route_code
-from .recorder import Odometry, Recorder, Sample
+from .recorder import Odometry, Recorder, Sample, telemetry_is_newer
 from .robot_connection import BleTransport, HubError, RealRobot, SerialTransport
 from .route_model import ARCS, PIVOTS, STRAIGHT, Movement, Route
 from .settings import ROOT, Settings, calibration_mismatches, read_pid_constants
 from .simulator import SimulatedRobot
-from .spike_sim_runtime import simulate_program
 
 log = logging.getLogger("controller")
 
@@ -36,6 +38,9 @@ KIND_DIRECTION = {"forward": 1, "arc_fwd_left": 1, "arc_fwd_right": 1,
 DRIVE_KEYS = set("wasd")
 ATT_KEYS = {"q": (0, -1), "e": (0, 1), "z": (1, -1), "x": (1, 1)}
 VALID_KEYS = DRIVE_KEYS | set(ATT_KEYS) | {"shift"}
+ACTION_KEYS = {"drive_forward": "w", "drive_reverse": "s", "turn_left": "a", "turn_right": "d",
+               "precision": "shift", "attachment_1_reverse": "q", "attachment_1_forward": "e",
+               "attachment_2_reverse": "z", "attachment_2_forward": "x"}
 
 
 def keys_to_command(keys: set, speed_pct: float, settings: Settings):
@@ -104,17 +109,102 @@ class Controller:
         self.last_cmd = ("idle", 0, 0, 0.0)
         self.last_att = [0, 0]
         self.last_kind_speed = ("idle", 0.0)
+        self._recorded_command = ("idle", 0.0, 0, 0)
+        self._last_sample = None
+        self._accepted_telemetry = None
+        self._telemetry_received_at = 0.0
+        self._telemetry_serial = 0
+        self._telemetry_epoch = 0
         self._release_until = 0.0
         self._continuity = False           # odometry has tracked this route live
         self._tick_task = None
+        self._drive_task = None
+        self._drive_lock = asyncio.Lock()
+        self._drive_dirty = False
+        self._force_stop = False
+        self._command_generation = 0
+        self._connection_generation = 0
+        self._run_generation = 0
+        self._configure_task = None
+        self._configure_pending = False
+        self._control_fault = False
         self.listeners: list[Callable[[dict], None]] = []
         self.events: list[str] = []
         self.loop = None
+        self.autosave_enabled = True
+        self.route_store = None
+        self._route_saved_text = None
+        self._route_save_error = ""
+        self._recover_route()
 
     # ------------------------------------------------------------------ utils
+    def _recover_route(self):
+        if not self.autosave_enabled:
+            return
+        try:
+            from .route_store import RouteStore
+            self.route_store = RouteStore(self.settings.path)
+            recovered = self.route_store.load()
+            if recovered is not None:
+                self._validate_route_candidate(recovered)
+                self.route = recovered
+                self.recorder = Recorder(self.route, self.settings)
+                self._route_saved_text = self.route.to_json()
+                self.event(f"Recovered route '{self.route.name}' ({len(self.route.movements)} movements).")
+        except Exception as error:
+            self.event(f"Route recovery failed: {error}", "warn")
+
+    def _autosave_route(self):
+        if not self.autosave_enabled or self.route_store is None:
+            return
+        try:
+            serialized = self.route.to_json()
+            if serialized == self._route_saved_text:
+                return
+            self.route_store.save(self.route)
+            self._route_saved_text = serialized
+            self._route_save_error = ""
+        except Exception as error:
+            message = str(error)
+            if message != self._route_save_error:
+                self._route_save_error = message
+                self.event(f"Route autosave failed: {error}", "warn")
+
+    def _odometry_signs(self):
+        if self.mode != "sim":
+            return None, None
+        sim = self.settings.section("simulator")
+        hub = self.settings.section("hub")
+        # Physics signs describe raw shafts; protocol encoders already include
+        # configured inversion. Undo that normalization before physical travel.
+        return tuple(sim[f"{side}_encoder_sign"] * (-1 if hub[f"{side}_inverted"] else 1)
+                     for side in ("left", "right"))
+
     def _new_odometry(self) -> Odometry:
         f = self.settings.section("field")
-        return Odometry(self.settings.cal["DEG_PER_CM"], f["start_x_cm"], f["start_y_cm"])
+        left, right = self._odometry_signs()
+        return Odometry(self.settings.cal["DEG_PER_CM"], f["start_x_cm"], f["start_y_cm"],
+                        left_sign=left, right_sign=right)
+
+    def _reset_odometry_tracking(self):
+        self.odo.set_wheel_signs(*self._odometry_signs())
+        self.odo.reset_tracking()
+        self._last_sample = None
+        self._accepted_telemetry = None
+        self._telemetry_received_at = 0.0
+        self._telemetry_epoch += 1
+
+    def _on_receiver_event(self, text):
+        if re.fullmatch(r"Receiver ready \(protocol \d+\)", text):
+            # READY, reconnect, and explicit receiver restart establish epochs;
+            # a backwards timestamp alone must never admit delayed telemetry.
+            if self._accepted_telemetry is not None:
+                self._invalidate_motion()
+            if self.recording:
+                self.stop_recording()
+            self._reset_odometry_tracking()
+            self._continuity = False
+        self.event(text)
 
     def emit(self, msg: dict):
         for fn in list(self.listeners):
@@ -132,7 +222,11 @@ class Controller:
 
     @property
     def controls_enabled(self) -> bool:
-        return self.status == "connected" and not self.busy
+        robot = self.robot
+        return (self.status == "connected" and robot is not None and robot.connected and
+                not self.busy and not self.estop and
+                not self._control_fault and getattr(robot, "receiver_active", True) and
+                robot.telemetry_age() * 1000 <= self.settings.section("driving")["link_timeout_ms"])
 
     # ------------------------------------------------------------- connection
     async def scan(self) -> list[dict]:
@@ -142,13 +236,24 @@ class Controller:
                    "No hub found. Turn the hub on and press its Bluetooth button.")
         return hubs
 
-    async def connect(self, mode: str, address: str = ""):
-        if self.robot is not None:
-            await self.disconnect()
+    async def connect(self, mode: str, address: str = "", *, expected_hub_name=None):
+        self._connection_generation += 1
+        generation = self._connection_generation
+        old, self.robot = self.robot, None
+        self._invalidate_motion(old)
+        if self.recording:
+            self.stop_recording()
         self.loop = asyncio.get_running_loop()
         self.status = "connecting"
+        self.mode = "none"
+        self.busy = ""
         self.publish_status()
+        robot = None
         try:
+            if old is not None:
+                await old.close()
+            if generation != self._connection_generation:
+                return
             if mode == "sim":
                 robot = SimulatedRobot(self.settings)
             elif mode == "real":
@@ -157,37 +262,55 @@ class Controller:
                 transport = SerialTransport(address) if re.match(r"^(COM\d+|/dev/)", address, re.I) \
                     else BleTransport(address)
                 robot = RealRobot(self.settings, transport)
-                robot.on_disconnect = self._on_robot_disconnect
+                robot.expected_hub_name = expected_hub_name
+                robot.on_disconnect = lambda: self._on_robot_disconnect(robot, generation)
             else:
                 raise ValueError("mode must be sim or real")
-            robot.on_telemetry = self._on_telemetry
-            robot.on_event = self.event
+            robot.on_telemetry = lambda sample: self._on_telemetry(sample) if self.robot is robot else None
+            robot.on_event = lambda text: self._on_receiver_event(text) if self.robot is robot else None
             self.robot = robot
             self.mode = mode
+            self._reset_odometry_tracking()
             await robot.connect(progress=self.event)
+            if generation != self._connection_generation or self.robot is not robot:
+                await robot.close()
+                return
             self.status = "connected"
-            self.estop = False
+            self._control_fault = False
             self.keys.clear()
+            self.last_cmd = ("idle", 0, 0, 0.0)
+            self.last_att = [0, 0]
+            self.last_kind_speed = ("idle", 0.0)
+            self._recorded_command = ("idle", 0.0, 0, 0)
             self._continuity = False
             if self._tick_task is None or self._tick_task.done():
                 self._tick_task = asyncio.create_task(self._tick_loop())
             self.event("SIMULATION MODE: no real robot is connected." if mode == "sim"
                        else "Connected to the real robot. Test with the wheels lifted first!",
                        "warn")
-        except Exception as e:
-            self.event(f"Connect failed: {e}", "error")
-            r, self.robot = self.robot, None
-            if r is not None:
+        except BaseException as e:
+            current = generation == self._connection_generation
+            if current:
+                self.event(f"Connect failed: {e}", "error")
+                self.robot = None
+                self.status = "disconnected"
+                self.mode = "none"
+            if robot is not None:
                 try:
-                    await r.close()
+                    await robot.close()
                 except Exception:
                     pass
-            self.status = "disconnected"
-            self.mode = "none"
+            if isinstance(e, asyncio.CancelledError):
+                raise
+            if not current:
+                return
         self.publish_status()
 
-    def _on_robot_disconnect(self):
-        self.keys.clear()
+    def _on_robot_disconnect(self, robot=None, generation=None):
+        if ((robot is not None and self.robot is not robot) or
+                (generation is not None and generation != self._connection_generation)):
+            return
+        self._invalidate_motion()
         if self.recording:
             self.stop_recording()
         self.status = "disconnected"
@@ -195,33 +318,45 @@ class Controller:
         self.publish_status()
 
     async def disconnect(self):
+        self._connection_generation += 1
+        generation = self._connection_generation
+        r, self.robot = self.robot, None
+        self._invalidate_motion(r)
+        self.status = "disconnected"
+        self.mode = "none"
+        self.busy = ""
         if self.recording:
             self.stop_recording()
-        self.keys.clear()
-        r, self.robot = self.robot, None
+        tasks = [task for task in (self._tick_task, self._drive_task, self._configure_task)
+                 if task is not None and task is not asyncio.current_task()]
+        self._tick_task = self._drive_task = self._configure_task = None
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if r is not None:
             try:
                 await r.close()
             except Exception as e:
                 self.event(f"Disconnect: {e}", "warn")
-        self.status = "disconnected"
-        self.mode = "none"
-        self.busy = ""
+        if generation != self._connection_generation:
+            return
         self.event("Disconnected.")
         self.publish_status()
 
     async def shutdown(self):
         """App is closing: stop the robot first."""
-        if self.robot is not None:
-            try:
-                await self.robot.stop(wait=True)
-            except Exception:
-                pass
         await self.disconnect()
 
     # ---------------------------------------------------------------- driving
     def set_keys(self, keys: list):
-        new = {k for k in (str(k).lower() for k in keys) if k in VALID_KEYS}
+        if not isinstance(keys, (list, tuple, set)) or any(not isinstance(k, str) for k in keys):
+            raise ValueError("keys must be a list of key names")
+        new = {k.lower() for k in keys}
+        if not new <= VALID_KEYS:
+            raise ValueError("unknown control key")
+        if not self.controls_enabled:
+            new.clear()
         now = time.monotonic()
         self.keys_time = now
         if new != self.keys:
@@ -238,6 +373,13 @@ class Controller:
             self.keys = new
             self._schedule_drive()
 
+    def set_actions(self, actions):
+        if not isinstance(actions, list) or any(not isinstance(action, str) for action in actions):
+            raise ValueError("actions must be a list of canonical action names")
+        if any(action not in ACTION_KEYS for action in actions):
+            raise ValueError("unknown control action")
+        self.set_keys([ACTION_KEYS[action] for action in actions])
+
     def keepalive(self):
         self.keys_time = time.monotonic()
 
@@ -248,36 +390,61 @@ class Controller:
 
     def emergency_stop(self):
         self.estop = True
-        self.keys.clear()
         self.event("EMERGENCY STOP. Click 'Clear E-stop' (or press Enter) to drive again.", "error")
-        self._schedule_drive(force_stop=True)
-        if self.busy and self.robot is not None and self.mode == "real":
-            slot = int(self.settings.section("hub")["run_slot"])
-            asyncio.ensure_future(self.robot.stop_program(slot))
+        self.stop_now("")
         self.publish_status()
 
     def stop_now(self, reason: str = "Stop"):
-        self.keys.clear()
+        self._invalidate_motion()
         self._schedule_drive(force_stop=True)
         if reason:
             self.event(reason)
 
     def clear_estop(self):
         self.estop = False
-        self.keys.clear()
+        self._invalidate_motion()
         self.event("E-stop cleared.")
         self.publish_status()
 
     def focus_lost(self):
-        if self.keys or self.last_cmd[0] != "idle" or any(self.last_att):
+        if self.busy or self.keys or self.last_cmd[0] != "idle" or any(self.last_att):
             self.stop_now("Window lost focus: robot stopped.")
         else:
             self.keys.clear()
 
     def _schedule_drive(self, force_stop: bool = False):
+        self._command_generation += 1
+        self._drive_dirty = True
+        self._force_stop |= force_stop
         if self.loop is None:
             return
-        asyncio.ensure_future(self._apply_drive(force_stop))
+        if self._drive_task is None or self._drive_task.done():
+            self._drive_task = asyncio.create_task(self._drive_writer())
+
+    def _invalidate_motion(self, robot=None):
+        self.keys.clear()
+        self._release_until = 0.0
+        self._command_generation += 1
+        self._run_generation += 1
+        robot = robot if robot is not None else self.robot
+        if robot is not None and hasattr(robot, "invalidate_pending_program"):
+            robot.invalidate_pending_program()
+
+    async def _drive_writer(self):
+        while self._drive_dirty:
+            self._drive_dirty = False
+            stop, self._force_stop = self._force_stop, False
+            await self._apply_drive(stop)
+
+    async def _stop_robot(self, robot):
+        if hasattr(robot, "stop_all"):
+            ok = await robot.stop_all(wait=True)
+        elif self.busy and self.mode == "real":
+            ok = await robot.stop_program(int(self.settings.section("hub")["run_slot"]))
+        else:
+            ok = await robot.stop(wait=True)
+        if ok is False:
+            raise HubError("STOP was not confirmed")
 
     def current_command(self):
         if not self.controls_enabled or self.estop or time.monotonic() < self._release_until:
@@ -301,38 +468,94 @@ class Controller:
         self._schedule_drive()
         self.publish_status()
 
-    async def zero_attachments(self):
+    async def zero_attachments(self, index: int | None = None):
+        if index is not None and (type(index) is not int or index not in (0, 1)):
+            raise ValueError("attachment index must be 0 or 1")
         if self.recording:
             raise ValueError("stop recording before zeroing attachments")
-        if self.robot is None or not await self.robot.reset_attachments():
-            raise ValueError("attachment reset was not confirmed")
-        self.event("Attachment positions set to 0 here.")
+        if not self.controls_enabled:
+            raise ValueError("connect and stop the running program before zeroing attachments")
+        robot = self.robot
+        self.stop_now("")
+        generation = self._run_generation
+        self.busy = "zeroing attachments"
+        self.publish_status()
+        try:
+            await self._await_recording_stop(robot)
+            self._check_recording_start(robot, generation)
+            confirmed = (await robot.reset_attachments() if index is None else
+                         await robot.reset_attachment(index))
+            if not confirmed:
+                raise ValueError("attachment reset was not confirmed")
+            self._check_recording_start(robot, generation)
+            snapshot = await self._request_snapshot(robot)
+            self._check_recording_start(robot, generation)
+            selected = (0, 1) if index is None else (index,)
+            for i in selected:
+                position = snapshot.att[i]
+                # Bulk zero retains support for absent optional attachments.
+                if position == NO_MOTOR and index is None:
+                    continue
+                if position == NO_MOTOR:
+                    raise ValueError(f"attachment {i + 1} is not present")
+                if position != 0:
+                    raise ValueError(f"attachment {i + 1} did not report zero")
+            self.event("Attachment positions set to 0 here." if index is None else
+                       f"Attachment {index + 1} position set to 0 here.")
+        finally:
+            if self.robot is robot and self.busy == "zeroing attachments":
+                self.busy = ""
+                self.publish_status()
 
     async def _apply_drive(self, force_stop: bool = False):
+        async with self._drive_lock:
+            await self._write_drive(force_stop)
+
+    async def _write_drive(self, force_stop):
         robot = self.robot
         if robot is None or not robot.connected:
             return
+        if self.busy and not force_stop:
+            return
+        generation = self._command_generation
+        def current():
+            return self.robot is robot and generation == self._command_generation
         kind, left, right, pct = ("idle", 0, 0, 0.0) if force_stop else self.current_command()
         att = [0, 0] if force_stop else self.current_attachments()
         now = time.monotonic()
         ks = (kind, pct)
-        if ks != self.last_kind_speed:
+        recorded_command = (kind, pct, left, right)
+        rev = self.route.rev
+        if recorded_command != self._recorded_command:
+            self._recorded_command = recorded_command
             self.last_kind_speed = ks
             if kind != "idle":
                 self.odo.direction = KIND_DIRECTION[kind]
-            self.recorder.on_command(kind, pct, now)
+            self.recorder.on_command(kind, pct, now, signature=(left, right))
         for i in (0, 1):
             if att[i] != self.last_att[i]:
-                self.recorder.on_attachment(i, att[i] != 0, self.settings.section("attachments")["speed"], now)
+                self.recorder.on_attachment(i, att[i] != 0, self.settings.section("attachments")["speed"], now,
+                                            signed_command=att[i])
+        self._publish_recorder_changes(rev)
         try:
             if force_stop:
-                await robot.stop()                 # S: drive AND attachments
-                self.last_att = [0, 0]
+                await self._stop_robot(robot)
+                if self.robot is robot:
+                    self.last_att = [0, 0]
+                    self.last_cmd = ("idle", 0, 0, 0.0)
+                if not current():
+                    return
             else:
                 for i in (0, 1):
                     if att[i] != self.last_att[i]:
                         await robot.attachment(i, att[i])
+                        if self.robot is not robot:
+                            return
                         self.last_att[i] = att[i]
+                        if not current():
+                            return
+                if not current():
+                    return
                 if kind == "idle":
                     if self.last_cmd[0] != "idle":
                         await robot.drive(0, 0, self.settings.section("driving")["accel"])
@@ -340,112 +563,236 @@ class Controller:
                         await robot.heartbeat()
                 else:
                     await robot.drive(left, right, self.settings.section("driving")["accel"])
-            self.last_cmd = (kind, left, right, pct)
+            if self.robot is robot:
+                self.last_cmd = (kind, left, right, pct)
+                if not current():
+                    self._drive_dirty = True
         except Exception as e:
+            if self.robot is not robot:
+                return
+            self._invalidate_motion()
+            self._control_fault = True
+            self.status = "link_lost"
             self.event(f"Send failed: {e}", "error")
+            self.publish_status()
 
     async def _tick_loop(self):
-        drv = self.settings.section("driving")
         while True:
+            drv = self.settings.section("driving")
             await asyncio.sleep(drv["send_interval_ms"] / 1000)
             robot = self.robot
             if robot is None or not robot.connected:
                 continue
+            if self.busy:
+                continue  # autonomous programs intentionally do not emit receiver telemetry
+            self._schedule_receiver_configuration()
             age = robot.telemetry_age()
             if self.status == "connected" and age * 1000 > drv["link_timeout_ms"]:
                 self.status = "link_lost"
-                self.keys.clear()
                 self.event(f"No telemetry for {age:.1f} s: robot stopped, controls disabled.", "error")
-                try:
-                    await robot.stop()
-                except Exception:
-                    pass
+                self.stop_now("")
                 self.publish_status()
-            elif self.status == "link_lost" and age * 1000 < drv["link_timeout_ms"] / 2:
+            elif (self.status == "link_lost" and not self._control_fault and
+                  getattr(robot, "receiver_active", True) and age * 1000 < drv["link_timeout_ms"] / 2):
                 self.status = "connected"
                 self.event("Telemetry is back. Press a key again to drive.")
                 self.publish_status()
             if self.keys and (time.monotonic() - self.keys_time) * 1000 > drv["ui_watchdog_ms"]:
-                self.keys.clear()
-                self.event("Keyboard keep-alive missing: robot stopped.", "warn")
-            await self._apply_drive()
+                self.stop_now("Keyboard keep-alive missing: robot stopped.")
+            # Heartbeats coalesce with input updates rather than queueing writers.
+            self._drive_dirty = True
+            if self._drive_task is None or self._drive_task.done():
+                self._drive_task = asyncio.create_task(self._drive_writer())
 
     # ------------------------------------------------------------- telemetry
     def _on_telemetry(self, t):
+        if self._accepted_telemetry is not None and not telemetry_is_newer(t, self._accepted_telemetry):
+            # ReceiverClient invokes observers after updating its cache. Repair
+            # it synchronously so stale frames cannot refresh link admission.
+            # Snapshot consumers below also validate after its waiter resumes.
+            robot = self.robot
+            if robot is not None and getattr(robot, "telemetry", None) is t:
+                robot.telemetry = self._accepted_telemetry
+                robot.last_telemetry = self._telemetry_received_at
+            return False
+        self._accepted_telemetry = t
+        robot = self.robot
+        self._telemetry_received_at = (getattr(robot, "last_telemetry", time.monotonic())
+                                       if getattr(robot, "telemetry", None) is t else time.monotonic())
+        self._telemetry_serial += 1
         self.odo.update(t)
-        s = Sample(time.monotonic(), t.pos_left, t.pos_right, self.odo.heading, self.odo.x, self.odo.y,
-                   (t.att1, t.att2))
+        s = Sample(self._telemetry_received_at, t.pos_left, t.pos_right, self.odo.heading,
+                   self.odo.x, self.odo.y, (t.att1, t.att2), t.seq, t.hub_ms, self.odo.position_valid)
+        self._last_sample = s
         rev = self.route.rev
         if self.recording:
             self.recorder.on_sample(s)
-        if self.recorder.events:
-            for e in self.recorder.events:
-                self.event(e)
-            self.recorder.events.clear()
-        if self.route.rev != rev:
-            self.publish_route()
-            self.publish_status()
+        self._publish_recorder_changes(rev)
         self.emit({"type": "telemetry", "x": round(self.odo.x, 2), "y": round(self.odo.y, 2),
                    "heading": round(self.odo.heading, 1), "yaw": round(t.yaw, 1),
                    "left": t.pos_left, "right": t.pos_right, "hub_state": t.state,
                    "distance": round(self.odo.distance_cm, 1),
                    "cmd": self.last_cmd[0], "speed": self.last_cmd[3],
                    "att": [t.att1, t.att2], "att_moving": list(self.last_att),
-                   "battery": getattr(self.robot, "battery_level", None) if self.mode == "real" else None})
+                     "battery": getattr(self.robot, "battery_level", None) if self.mode == "real" else None})
+        return True
+
+    async def _request_snapshot(self, robot):
+        """Require a newly admitted frame, not merely a resolved wire waiter."""
+        before = self._telemetry_serial
+        epoch = self._telemetry_epoch
+        telemetry = await robot.request_telemetry()
+        if self.robot is not robot or self._telemetry_epoch != epoch:
+            raise HubError("telemetry request interrupted by receiver epoch change")
+        # Offline adapters can return a snapshot without invoking the observer.
+        if isinstance(telemetry, Telemetry) and telemetry != self._accepted_telemetry:
+            self._on_telemetry(telemetry)
+        if self._telemetry_serial == before or self._last_sample is None:
+            raise HubError("fresh telemetry sample was not received")
+        return self._last_sample
+
+    def _publish_recorder_changes(self, previous_rev):
+        for text in self.recorder.events:
+            self.event(text)
+        self.recorder.events.clear()
+        if self.route.rev != previous_rev:
+            self.publish_route()
+            self.publish_status()
 
     # ------------------------------------------------------------- recording
+    async def _await_recording_stop(self, robot):
+        task = self._drive_task
+        cancelled = None
+        while task is not None:
+            try:
+                # The operation owns its preparation, not the shared STOP writer.
+                await asyncio.shield(task)
+                break
+            except asyncio.CancelledError as error:
+                if task.cancelled():
+                    if self.robot is robot and robot.connected:
+                        self._invalidate_motion()
+                        self._control_fault = True
+                        self.status = "link_lost"
+                        self.event("Preparation STOP was interrupted; reconnect before driving.", "error")
+                        self.publish_status()
+                    raise
+                # Keep busy latched through confirmation, including repeated cancellation.
+                cancelled = error
+        if cancelled is not None:
+            raise cancelled
+
     async def start_recording(self):
         if not self.controls_enabled:
             self.event("Connect first.", "warn")
             return
         if self.recording:
             return
-        self.keys.clear()
-        await self.robot.stop(wait=True)
+        robot = self.robot
+        self.stop_now("")
+        generation = self._run_generation
+        self.busy = "preparing recording"
+        self.publish_status()
+        try:
+            await self._await_recording_stop(robot)
+            await self._prepare_recording(robot, generation)
+        finally:
+            if self.robot is robot and self.busy == "preparing recording":
+                self.busy = ""
+                self.publish_status()
+
+    def _check_recording_start(self, robot, generation):
+        if (self.robot is not robot or generation != self._run_generation or self.estop or
+                self.status != "connected" or not robot.connected or self._control_fault or
+                not getattr(robot, "receiver_active", True)):
+            raise ValueError("recording start interrupted; connect and clear E-stop first")
+
+    async def _prepare_recording(self, robot, generation):
+        self._check_recording_start(robot, generation)
+        end_xy = self.route.planned_end_xy if self.route.movements and not self._continuity else None
+        if self.route.movements and not self._continuity and end_xy is None:
+            raise ValueError("This edited route has no reliable end position. Start a new route or restore "
+                             "valid recorded geometry before continuing recording.")
+        end_heading = self.route.planned_end_heading
         await asyncio.sleep(0.25)
+        self._check_recording_start(robot, generation)
         f = self.settings.section("field")
         if not self.route.movements:
-            ok = await self.robot.reset_gyro()
+            ok = await robot.reset_gyro()
+            self._check_recording_start(robot, generation)
             if not ok:
                 self.event("Gyro reset was not confirmed; recording not started.", "error")
                 return
             self.odo.set_heading_reference(0.0)
             self.odo.reset_position(f["start_x_cm"], f["start_y_cm"])
-            if not await self.robot.reset_attachments():
-                self.event("Attachment reset not confirmed; attachment positions may be off.", "warn")
+            self.odo.reset_tracking()
+            if not await robot.reset_attachments():
+                raise HubError("attachment reset not confirmed; recording not started")
+            self._check_recording_start(robot, generation)
             self.route.meta.update({"recorded": dt.datetime.now().isoformat(timespec="seconds"),
                                     "deg_per_cm": self.settings.cal["DEG_PER_CM"],
                                     "mode": self.mode})
             self.event("Gyro reset to 0. Heading 0 = the direction the robot faces now.")
         elif not self._continuity:
-            last = self.route.movements[-1]
-            ok = await self.robot.reset_gyro()
+            ok = await robot.reset_gyro()
+            self._check_recording_start(robot, generation)
             if not ok:
                 self.event("Gyro reset was not confirmed; recording not started.", "error")
                 return
-            self.odo.set_heading_reference(last.end_heading)
-            self.odo.reset_position(*last.end_xy)
+            self.odo.set_heading_reference(end_heading)
+            self.odo.reset_position(*end_xy)
+            self.odo.reset_tracking()
             self.event(f"Continuing after movement #{len(self.route.movements)}: place the robot "
-                       f"where that movement ended, facing heading {last.end_heading:.0f}.", "warn")
-        await asyncio.sleep(0.15)
-        t = self.robot.telemetry
-        first = Sample(time.monotonic(), *(self._latest_positions()), self.odo.heading, self.odo.x, self.odo.y,
-                       (t.att1, t.att2) if t else (0, 0))
+                       f"where that movement ended, facing heading {end_heading:.0f}.", "warn")
+        first = await self._request_snapshot(robot)
+        self._check_recording_start(robot, generation)
         self.recorder.start(first)
         self.recording = True
         self._continuity = True
         self.last_kind_speed = ("idle", 0.0)
+        self._recorded_command = ("idle", 0.0, 0, 0)
         self.event("Recording.")
         self.publish_status()
 
     def _latest_positions(self):
-        t = self.robot.telemetry if self.robot else None
+        t = self._accepted_telemetry
         return (t.pos_left, t.pos_right) if t else (0, 0)
 
-    def stop_recording(self):
+    async def finish_recording(self):
+        """UI stop: confirm motion stopped and consume a fresh final encoder sample."""
         if not self.recording:
             return
-        self.recorder.stop()
+        if self.busy:
+            raise ValueError("finish the current operation before stopping recording")
+        robot = self.robot
+        if robot is None or not robot.connected:
+            self.stop_recording()
+            raise ValueError("robot disconnected; recording ended using the last available sample")
+        self.stop_now("")
+        generation = self._run_generation
+        self.busy = "finishing recording"
+        self.publish_status()
+        try:
+            await self._await_recording_stop(robot)
+            if (self.robot is not robot or generation != self._run_generation or self._control_fault or
+                    self.status != "connected"):
+                raise HubError("recording stop was interrupted or unconfirmed")
+            boundary = await self._request_snapshot(robot)
+            if self.robot is not robot or generation != self._run_generation:
+                raise HubError("recording stop was interrupted")
+            self.stop_recording(boundary=boundary)
+        except BaseException:
+            self.stop_recording()
+            raise
+        finally:
+            if self.robot is robot and self.busy == "finishing recording":
+                self.busy = ""
+                self.publish_status()
+
+    def stop_recording(self, *, boundary: Sample | None = None):
+        if not self.recording:
+            return
+        self.recorder.stop(time.monotonic(), boundary=boundary)
         for e in self.recorder.events:
             self.event(e)
         self.recorder.events.clear()
@@ -456,11 +803,14 @@ class Controller:
 
     # ------------------------------------------------------------- route edit
     def route_op(self, op: str, **kw):
-        r = self.route
+        # Undo/redo stacks and calibration travel with the candidate. Validation
+        # and generation must finish before any live edit or recovery write.
+        r = copy.deepcopy(self.route)
+        message = None
         max_spd = self.settings.cal["MAX_DRIVE_PCT"]
         if op == "undo":
             if not r.undo():
-                self.event("Nothing to undo.")
+                message = "Nothing to undo."
         elif op == "redo":
             r.redo()
         elif op == "delete":
@@ -475,7 +825,7 @@ class Controller:
             idx = int(kw.get("index", len(r.movements)))
             kind = kw.get("kind", "forward")
             prev = r.movements[idx - 1] if 0 < idx <= len(r.movements) else None
-            h = prev.end_heading if prev else 0.0
+            h = r.heading_before(idx)
             att_cfg = self.settings.section("attachments")
             m = Movement(type=kind, distance_cm=10.0 if kind in STRAIGHT or kind in ARCS else 0.0,
                          right_cm=4.0 if kind in ARCS else 0.0,
@@ -489,15 +839,20 @@ class Controller:
             r.insert(idx, m)
         elif op == "clear":
             r.clear()
-            self._continuity = False
         elif op == "convert_arc":
             n = r.convert_arc(int(kw["index"]))
-            self.event(f"Arc converted into {n} movements (turn, straight chord, turn). "
+            message = (f"Arc converted into {n} movements (turn, straight chord, turn). "
                        "Same end position and heading; the path is straighter, so check for obstacles.")
         elif op == "rename":
-            r.name = str(kw.get("name", "")).strip()[:60] or "Untitled route"
+            r.rename(kw.get("name", ""))
         else:
             raise ValueError(f"unknown route op {op}")
+        self._validate_route_candidate(r)
+        self._commit_route_candidate(r)
+        if op == "clear":
+            self._continuity = False
+        if message is not None:
+            self.event(message)
         if op in ("undo", "redo", "delete", "move", "insert", "clear") and self.recording:
             self.event("Route changed while recording. The robot did not move back: drive it to "
                        "where the route now ends before recording more.", "warn")
@@ -506,11 +861,22 @@ class Controller:
     def load_route_json(self, text: str):
         if self.recording:
             raise ValueError("stop recording before opening a route")
-        self.route = Route.from_json(text)
+        candidate = Route.from_json(text)
+        self._validate_route_candidate(candidate)
+        self.route = candidate
         self.recorder = Recorder(self.route, self.settings)
         self._continuity = False
         self.event(f"Opened route '{self.route.name}' ({len(self.route.movements)} movements).")
         self.publish_route()
+
+    def _validate_route_candidate(self, candidate):
+        candidate.validate()
+        candidate.summary()
+        generate_route_code(candidate, self.settings)
+
+    def _commit_route_candidate(self, candidate):
+        # The recorder (including an open segment) remains bound to this Route.
+        self.route.__dict__.update(candidate.__dict__)
 
     def new_route(self):
         if self.recording:
@@ -522,10 +888,8 @@ class Controller:
 
     # --------------------------------------------------------------- code
     def pid_source(self) -> str:
-        path = self.settings.pid_path
-        if not path.exists():
-            raise FileNotFoundError(f"PID file not found: {path}")
-        return path.read_text(encoding="utf8")
+        from .pid_profile import effective_pid_source
+        return effective_pid_source(self.settings)
 
     def generated(self) -> dict:
         gen = generate_route_code(self.route, self.settings)
@@ -536,10 +900,11 @@ class Controller:
         out_dir = ROOT / "exports"
         out_dir.mkdir(exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_-]+", "_", self.route.name).strip("_") or "route"
-        path = out_dir / f"{safe}_{dt.datetime.now():%Y%m%d_%H%M%S}.py"
+        path = out_dir / f"{safe}_{dt.datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:10]}.py"
         if path.resolve() == self.settings.pid_path.resolve():
             raise ValueError("refusing to overwrite your PID file")
-        path.write_text(res.text, encoding="utf8")
+        with path.open("x", encoding="utf8") as output:
+            output.write(res.text)
         self.event(f"Exported {path.name} (not run). Saved in the exports folder.")
         return {"text": res.text, "path": str(path), "filename": path.name,
                 "report": res.report, "warnings": res.warnings}
@@ -549,8 +914,8 @@ class Controller:
         text = build_program(self.pid_source(), self.route, self.settings).text
         f = self.settings.section("field")
         start = (f["start_x_cm"], f["start_y_cm"], 0.0)
-        result = await asyncio.get_running_loop().run_in_executor(
-            None, lambda: simulate_program(text, self.settings, start))
+        from .preview_worker import simulate_program_isolated
+        result = await simulate_program_isolated(text, self.settings, start)
         tr = result["trace"]
         step = max(1, len(tr) // 1500)
         result["trace"] = tr[::step] + ([tr[-1]] if tr else [])
@@ -561,10 +926,17 @@ class Controller:
     async def run_on_robot(self, confirmed: bool) -> dict:
         if self.mode != "real" or self.robot is None:
             raise ValueError("run on robot needs a real hub connection")
-        if not confirmed:
+        if confirmed is not True:
             raise ValueError("not confirmed")
         if self.recording:
             raise ValueError("stop recording first")
+        if self.estop:
+            raise ValueError("clear E-stop before running a program")
+        if not self.controls_enabled:
+            raise ValueError("connect to a fresh receiver and finish the current operation first")
+        robot = self.robot
+        self._invalidate_motion()
+        generation = self._run_generation
         text = build_program(self.pid_source(), self.route, self.settings).text
         slot = int(self.settings.section("hub")["run_slot"])
         self.busy = f"running route from slot {slot}"
@@ -573,18 +945,50 @@ class Controller:
         self.event(f"Uploading route to slot {slot} and starting it. Press STOP or the hub "
                    "center button to stop it.", "warn")
         try:
-            await self.robot.run_program(text.encode("utf8"), slot)
-        except Exception as e:
-            self.busy = ""
-            self.publish_status()
-            raise e
+            async with self._drive_lock:
+                if generation != self._run_generation or self.robot is not robot or self.estop:
+                    raise ValueError("program start cancelled by stop")
+                # Finish manual writes before handing the hub to autonomous code.
+                if not await robot.stop(wait=True):
+                    raise HubError("STOP was not confirmed; program not started")
+            if generation != self._run_generation or self.robot is not robot or self.estop:
+                raise ValueError("program start cancelled by stop")
+            await robot.run_program(text.encode("utf8"), slot)
+            if generation != self._run_generation or self.robot is not robot or self.estop:
+                await robot.stop_program(slot)
+                raise ValueError("program start cancelled by stop")
+        except BaseException:
+            if self.robot is robot:
+                self.busy = "program start interrupted; restart receiver"
+                self.publish_status()
+            raise
         return {"slot": slot}
 
     async def restart_receiver(self):
         if self.mode != "real" or self.robot is None:
             return
-        await self.robot.restart_receiver()
+        if self.estop:
+            raise ValueError("clear E-stop before restarting receiver")
+        if self.recording:
+            raise ValueError("stop recording first")
+        robot = self.robot
+        self._invalidate_motion()
+        generation = self._run_generation
+        self.busy = "restarting receiver"
+        self._reset_odometry_tracking()
+        self.publish_status()
+        try:
+            await robot.restart_receiver()
+            if self.robot is not robot or generation != self._run_generation or self.estop:
+                raise ValueError("receiver restart cancelled by stop")
+        except BaseException:
+            if self.robot is robot:
+                self.busy = "receiver stopped; restart receiver"
+                self.publish_status()
+            raise
         self.busy = ""
+        self.status = "connected"
+        self._control_fault = False
         self._continuity = False
         self.event("Receiver restarted. Manual driving enabled.")
         self.publish_status()
@@ -594,6 +998,9 @@ class Controller:
         d = self.settings.to_dict()
         try:
             src = self.pid_source()
+            from .pid_profile import analyze_source
+            analysis = analyze_source(src)
+            d["_pid_analysis"] = analysis.to_dict() if hasattr(analysis, "to_dict") else analysis
             d["_pid_values"] = {k: v for k, v in read_pid_constants(src).items()}
             d["_mismatch"] = {k: list(v) for k, v in calibration_mismatches(self.settings, src).items()}
             d["_pid_ok"] = True
@@ -604,33 +1011,100 @@ class Controller:
         return d
 
     def save_settings(self, values: dict) -> list:
-        old_dpc = self.settings.cal["DEG_PER_CM"]
+        if not isinstance(values, dict):
+            raise ValueError("settings must be an object")
+        if self.robot is not None or self.recording or self.status != "disconnected":
+            protected = {"hub": {"left_port", "right_port", "left_inverted", "right_inverted", "receiver_slot", "run_slot"},
+                         "attachments": {"att1_port", "att2_port", "att1_inverted", "att2_inverted"},
+                         "simulator": {"left_encoder_sign", "right_encoder_sign"},
+                         "calibration": {"KP_DRIVE", "KI_DRIVE", "KD_DRIVE", "KP_TURN", "KP_SINGLE",
+                                         "MIN_TURN_DEG", "TURN_TOLERANCE"}}
+            for section, proposed in values.items():
+                current = self.settings.data.get(section)
+                changed = (any(value != current.get(key) for key, value in proposed.items())
+                           if isinstance(proposed, dict) and isinstance(current, dict) else proposed != current)
+                if section.startswith("pid") and changed:
+                    raise ValueError("Disconnect before changing motor assignments or PID")
+                if section in protected and isinstance(proposed, dict):
+                    if any(key in protected[section] and value != current.get(key)
+                           for key, value in proposed.items()):
+                        raise ValueError("Disconnect before changing motor assignments or PID")
+        previous = self.settings.to_dict()
         changes = self.settings.validated_update(values)
+        new_dpc = self.settings.cal["DEG_PER_CM"]
+        decimals = self.settings.section("recording")["distance_decimals"]
+        basis_changed = (new_dpc != previous["calibration"]["DEG_PER_CM"] or
+                         decimals != previous["recording"]["distance_decimals"])
+        candidate = None
+        try:
+            if basis_changed:
+                candidate = copy.deepcopy(self.route)
+                n = candidate.recompute_calibration(new_dpc, decimals)
+                self._validate_route_candidate(candidate)
+            if changes:
+                self.settings.save()
+        except Exception:
+            # Restore through the same atomic, reference-preserving commit.
+            self.settings.validated_update(previous)
+            raise
         if changes:
-            self.settings.save()
             for c in changes:
                 self.event(f"Setting changed: {c}")
-        new_dpc = self.settings.cal["DEG_PER_CM"]
-        if new_dpc != old_dpc:
+        if candidate is not None:
             self.odo.deg_per_cm = new_dpc
-            n = 0
-            for m in self.route.movements:
-                if m.type in STRAIGHT and m.source == "recorded" and "left_delta" in m.encoder:
-                    m.distance_cm = round(abs(m.encoder["left_delta"]) / new_dpc,
-                                          self.settings.section("recording")["distance_decimals"])
-                    n += 1
+            self._commit_route_candidate(candidate)
+            self._continuity = False
             if n:
                 self.event(f"Recomputed {n} recorded distance(s) from encoder degrees with "
-                           f"DEG_PER_CM = {new_dpc}.", "warn")
+                           f"DEG_PER_CM = {new_dpc}, precision = {decimals} decimals.", "warn")
+        if any(previous["hub"].get(key) != self.settings.section("hub").get(key)
+               for key in ("left_port", "right_port", "left_inverted", "right_inverted")) or \
+                previous["simulator"] != self.settings.section("simulator"):
+            self._reset_odometry_tracking()
+            self._continuity = False
         self.speed = clamp_speed(self.speed, self.settings)
         if self.robot is not None and self.status == "connected":
-            hub = self.settings.section("hub")
-            asyncio.ensure_future(self.robot.configure(
-                self.settings.pct_to_dps(self.settings.cal["MAX_DRIVE_PCT"]),
-                hub["watchdog_ms"], hub["telemetry_ms"]))
+            self._configure_pending = True
+            self._schedule_receiver_configuration()
+        self._schedule_drive()
         self.publish_status()
         self.publish_route()
         return changes
+
+    def _can_configure_receiver(self, robot):
+        return (robot is not None and self.robot is robot and robot.connected and
+                self.status == "connected" and not self.busy and
+                getattr(robot, "receiver_active", True))
+
+    def _schedule_receiver_configuration(self):
+        if self._configure_pending and self._can_configure_receiver(self.robot):
+            if self._configure_task is None or self._configure_task.done():
+                self._configure_task = asyncio.create_task(self._configure_current_robot(self.robot))
+
+    async def _configure_current_robot(self, robot):
+        generation = self._run_generation
+        try:
+            while self._can_configure_receiver(robot) and generation == self._run_generation:
+                hub = self.settings.section("hub")
+                requested = (self.settings.pct_to_dps(self.settings.cal["MAX_DRIVE_PCT"]),
+                             hub["watchdog_ms"], hub["telemetry_ms"])
+                if not await robot.configure(*requested):
+                    raise HubError("receiver did not confirm updated safety settings")
+                if not self._can_configure_receiver(robot) or generation != self._run_generation:
+                    return
+                hub = self.settings.section("hub")
+                latest = (self.settings.pct_to_dps(self.settings.cal["MAX_DRIVE_PCT"]),
+                          hub["watchdog_ms"], hub["telemetry_ms"])
+                if requested == latest:
+                    self._configure_pending = False
+                    return
+        except Exception as error:
+            if self._can_configure_receiver(robot) and generation == self._run_generation:
+                self._configure_pending = False
+                self._control_fault = True
+                self.status = "link_lost"
+                self.stop_now(f"Safety settings update failed: {error}")
+                self.publish_status()
 
     def load_calibration_from_pid(self) -> list:
         vals = read_pid_constants(self.pid_source())
@@ -661,4 +1135,5 @@ class Controller:
                 "can_undo": self.route.can_undo, "can_redo": self.route.can_redo}
 
     def publish_route(self):
+        self._autosave_route()
         self.emit(self.route_dict())

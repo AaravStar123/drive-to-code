@@ -152,9 +152,9 @@ async def test_shutdown_stops_robot(settings):
 
 
 async def test_export_does_not_run_code(sim, monkeypatch):
-    import app.controller as ctl_mod
+    import app.preview_worker as worker
     called = []
-    monkeypatch.setattr(ctl_mod, "simulate_program", lambda *a, **k: called.append(1))
+    monkeypatch.setattr(worker, "simulate_program_isolated", lambda *a, **k: called.append(1))
     await sim.start_recording()
     await hold(sim, ["w"], 0.6)
     sim.stop_recording()

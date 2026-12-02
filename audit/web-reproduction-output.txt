@@ -1,0 +1,29 @@
+Offline web audit repro — v25.9.0
+app.js SHA-256: 348716554c21120485308198aedd81275eb805f446b9ecfde2b9b2da1c45f9c1
+PASS reproduces audited behavior; this is not browser/hardware validation.
+PASS Control: ordinary keyup, blur, and hidden-tab release still work (6 assertions)
+PASS WEB-01: releasing straight touch changes a still-held arc into a pivot (3 assertions)
+PASS WEB-01: releasing an alias erases W and repeats cannot restore it (3 assertions)
+PASS WEB-01: pointer release also deletes a keyboard-owned forward key (2 assertions)
+PASS WEB-02: reconnect resends old W without a new physical event (5 assertions)
+PASS WEB-03: received E-stop/clear retain and replay held W (4 assertions)
+PASS WEB-03: W accepted before local E-stop acknowledgment survives its latch (4 assertions)
+PASS WEB-04: awaited Settings opener leaves W alive and suppresses Space (4 assertions)
+PASS WEB-04: Run dialog opener also leaves W alive (2 assertions)
+PASS WEB-05: all four native arrows drive instead of adjusting speed (12 assertions)
+PASS WEB-05: all four native arrows drive instead of adjusting arcRatio (12 assertions)
+PASS WEB-05: all four native arrows drive instead of adjusting attSpeed (12 assertions)
+PASS WEB-05: Enter on Settings is cancelled and sends clear_estop (3 assertions)
+PASS WEB-06: raw encoder and port markup reaches the real HTML sinks (4 assertions)
+PASS WEB-07: Settings HTML preserves unescaped double quotes in value (3 assertions)
+PASS WEB-08: an old full-program response overwrites the newer generation (4 assertions)
+PASS WEB-08: late full-program failure overwrites the Route function tab (4 assertions)
+PASS WEB-08: Copy reports success with empty or stale pending full code (4 assertions)
+PASS WEB-09: unrelated route broadcast erases a focused editor draft (3 assertions)
+PASS WEB-10: malformed coordinates terminate rAF and valid data does not restart it (6 assertions)
+PASS WEB-11: route broadcast before HTTP completion leaves an invalid visible editor (7 assertions)
+PASS WEB-12: loaded slot 17 does not update the literal run-slot confirmation (3 assertions)
+PASS WEB-13: preference save is sent without values or a WS acknowledgment (4 assertions)
+23/23 cases passed; 114 assertions passed.
+Limits: stub DOM/canvas/capture, injected events/timers, mocked HTTP/WS/clipboard;
+no HTML execution, native layout/default-action test, Python server, or robot.

@@ -1,9 +1,9 @@
 # FLL Drive Recorder
 
 Drive your LEGO SPIKE Prime robot with W A S D, record what it **actually** did
-(motor encoder on port F and the gyro), edit the movements, and turn them into
-autonomous Python that calls **your own** `gyroDrive`, `gyroDriveSlow` and
-`doubleTurn` functions.
+(the configured motor encoders and gyro), edit the movements, and turn them into
+autonomous Python that calls **your own PID functions**. The bundled legacy PID
+uses `gyroDrive`, `gyroDriveSlow` and `doubleTurn`.
 
 ```
   you drive (WASD) ──► hub/receiver.py on the hub ──► encoder + gyro telemetry
@@ -15,6 +15,135 @@ autonomous Python that calls **your own** `gyroDrive`, `gyroDriveSlow` and
 It is a local web app: a small Python program runs on your laptop and the
 interface opens in Chrome or Edge at `http://127.0.0.1:8765`. Nothing is put
 on the internet and only your own computer can connect to it.
+
+## Desktop Setup And New Controls
+
+Supported hosts: **macOS, Windows, and Linux**, with Python **3.11 or newer**.
+The interface runs locally in a current desktop browser. Bluetooth is handled
+by the Python host, so Web Bluetooth support in the browser is not required.
+
+| Platform | First Install | Launch |
+|---|---|---|
+| Windows | Double-click `scripts\install.bat` | Double-click `scripts\run.bat` |
+| macOS | Open `scripts/Install.command` | Open `scripts/Launch.command` |
+| Linux | `./scripts/install.sh` | `./scripts/run.sh` |
+
+On macOS/Linux, scripts also work from Terminal with `bash scripts/install.sh`
+and `bash scripts/run.sh`. Use `PYTHON=python3.12 bash scripts/install.sh` to
+select a particular interpreter. Linux needs Python's venv package and a
+running Bluetooth/BlueZ service; macOS may ask for Bluetooth access for the
+Python host/Terminal. All installers use an isolated `.venv` and stop when
+installation or self-tests fail.
+
+On macOS the launcher creates a small private host in
+`.venv/FLL Drive Recorder.app` with the required Bluetooth purpose text. It
+uses the same Python framework and venv dependencies; system Python's bundle
+and permission metadata are never edited. It is started through LaunchServices
+so macOS attributes Bluetooth access to that app instead of an embedding editor
+or terminal host. Startup output is in `.venv/drive-recorder.log` and errors in
+`.venv/drive-recorder.err.log`.
+
+### Block-Based Controller Example
+
+`hub/examples/blocks_pid.py` adapts the pictured forward/backward proportional
+controller. It retains gain magnitudes 2.0/0.7, measures motor degrees, preserves
+an absolute heading frame, removes the fixed 50-degree shortfall, and adds
+bounded motion, wrap-safe turns, slow approach, and attachment functions.
+
+While the app is running:
+
+- `/api/pid_template` displays the complete paste-ready Python.
+- `/api/robot_template` downloads `blocks-pid.robot.json` for **Robot setup → Advanced → Import profile**.
+
+The template assumes **left/distance motor B, right motor A, attachments C/D**;
+set the desired wiring to match your robot. Its `DEG_PER_CM=18.95` is a starting
+calibration, not a value inferred from the screenshot. Paste the source in
+**Robot setup**: its motor-degree units, gains, and function arguments are now
+detected automatically. Choose the actual motor ports and save.
+
+### Your PID, Your Motors, Your Values
+
+Open **Robot setup** before connecting:
+
+1. **Your PID:** paste Python or upload a `.py` file. Values, function arguments,
+   original wiring, and supported units are read automatically without executing
+   the input. Detected settings are shown as a read-only summary.
+2. **Your motors:** assign the left/right drive motors and two attachment roles
+   on the A–F hub diagram, then **Save robot setup**.
+
+Normal setup does not ask for calibration, function mappings, units, or a profile
+name. It rechecks the source on save and replaces old PID overrides. Your chosen
+physical ports and existing attachment startup preferences are preserved.
+
+**Advanced** retains optional manual mappings, tuning overrides, attachment
+startup positioning, and profile import/export. Unrecognized or genuinely
+ambiguous code produces a source-specific error instead of silently selecting
+unknown units. Literal metadata such as `DRIVE_DISTANCE_UNIT = "degrees"` is
+supported for otherwise ambiguous custom implementations.
+
+The original PID file is preserved. Pasted source and profile values are saved
+in `config.json`; exports use an adapted copy. Unsupported function contracts
+are reported rather than silently guessed. Disconnect before changing a PID
+profile, motor assignments, or motor directions.
+
+### Attachment Startup Positions
+
+In **Robot setup → Advanced**, configure each attachment's startup behavior for
+generated routes independently:
+
+- **Leave unchanged:** perform no startup positioning.
+- **Use current position as zero:** reset the encoder reference; this does not
+  physically move the attachment.
+- **Absolute angle, then zero:** move to the selected shaft angle (0–359°),
+  hold, and establish that as the route's zero reference.
+
+Startup speed and timeout are configurable. The startup sequence applies to
+both configured attachments, including one not used later in the route.
+An absolute encoder angle identifies a shaft orientation within a revolution;
+it is not a sensor-based search for a mechanical end stop.
+
+### Rebind Every Control
+
+Open **Controls**, choose an action, and capture a key or modifier combination.
+Multiple aliases per action are supported. Bindings include driving, precision,
+attachments, speed presets, recording, both stop actions, undo/redo, and app
+commands. Conflict checks and per-action/default resets are built in.
+
+Control profiles persist in the browser and can be exported/imported. Robot
+profiles persist on the Python host. Active labels and shortcut help follow the
+selected bindings. Reconnecting, changing profiles, losing focus, or opening a
+configuration dialog releases drive inputs; a fresh press is needed to drive.
+
+### Battery And Motor Degrees
+
+**Robot health** shows battery percentage, selected motor roles/ports and live
+relative encoder degrees. Official hub notifications also provide available
+absolute angles and unused-port readings. Stale or absent readings are marked;
+simulator battery values are explicitly labeled simulated.
+
+**Refresh** requests fresh receiver telemetry. An attachment's **Zero encoder**
+button marks its current position as zero while idle and not recording. It is
+separate from physical startup positioning.
+
+The new receiver uses protocol **2** for per-attachment zeroing and consistent
+motor inversion. Normal connection uploads it automatically. If automatic
+upload is disabled, upload the updated `hub/receiver.py` before connecting.
+
+Completed route changes are autosaved to `routes/autosave.route.json` and
+recovered on the next launch. Creating a new empty route replaces that recovery
+draft; explicit downloaded route files remain independent.
+
+### Development Checks
+
+```sh
+python -m pytest -q
+node scripts/run_node_tests.cjs
+```
+
+`.github/workflows/desktop-tests.yml` defines offline checks on macOS, Windows,
+and Linux with Python 3.11 and 3.14. The baseline audit in `BUG_REPORT.md` refers
+to the original commit; implementation changes and verification are documented
+separately rather than changing the historical evidence.
 
 ---
 
@@ -44,7 +173,7 @@ on the internet and only your own computer can connect to it.
 
 | What | Why | Where |
 |---|---|---|
-| **Python 3.12** (3.10 to 3.14 work) | runs the app | https://www.python.org/downloads/ |
+| **Python 3.12+ recommended** (minimum 3.11) | runs the app | https://www.python.org/downloads/ |
 | Chrome or Microsoft Edge | shows the interface | you already have one |
 | A laptop with Bluetooth | talks to the hub | built in on most laptops |
 
@@ -62,19 +191,23 @@ type `py --version`. You should see `Python 3.12.x`.
 
 It creates a private Python environment in a `.venv` folder (so nothing
 else on your computer is changed), installs the packages listed in
-`requirements.txt`, and then runs the self-tests. You should finish with a line
-like `84 passed`. You only need to do this once.
+`requirements-dev.txt` (including the runtime requirements), and then runs the
+self-tests. Installation reports success only if they pass; the test count
+changes as checks are added. You only need to do this once.
 
 ## 3. Where to put your PID file
 
-Your file is already included as **`hub/robot_pid.py`**, and an untouched
-copy is kept in `hub/original_backup/robot_pid_ORIGINAL.py`.
+After launching, open **Robot setup**: paste or upload your PID, select your
+actual motors, and save before connecting. This is the default two-step flow;
+manual units, function mappings, calibration, and profiles are optional under
+**Advanced**. Pasted source is stored in `config.json`, so no file placement is
+required.
 
-- The app **never writes to your PID file**. It only reads it.
-- If you change your PID file later, replace `hub/robot_pid.py` with the new
-  version (same name), or point the setting `pid_file` in `config.json` at it.
-- The app reads your tuning numbers straight from the file. Open the ⚙ settings
-  to see them. If a value in the app differs from the file, it is highlighted.
+The bundled legacy PID is **`hub/robot_pid.py`**, with an untouched copy in
+`hub/original_backup/robot_pid_ORIGINAL.py`. The app never writes to either file.
+When no pasted source is selected, `pid_file` in `config.json` selects the file
+to read. The legacy examples below use F/E drive motors and centimeter distance
+arguments; your selected PID and physical ports determine the actual export.
 
 ## 4. Connect the SPIKE hub
 
@@ -111,9 +244,11 @@ Double-click **`scripts\run.bat`**. A black window opens (leave it open, it is
 the app's engine) and your browser opens the interface. If the browser does not
 open, go to `http://127.0.0.1:8765` in Chrome or Edge.
 
-To quit, click **⏻** in the top right. It stops the robot and disconnects. If
-you just close the black window instead, the hub's watchdog stops the motors
-within half a second.
+To quit, click **⏻** in the top right. It requests a stop and disconnects.
+During manual driving with the receiver running, closing the black window
+leaves the receiver's watchdog to stop the motors after communication ceases
+(0.5 s by default). Autonomous programs replace the receiver: closing the app
+or losing Bluetooth does not guarantee that an arbitrary PID program stops.
 
 ## 8. Connect over Bluetooth
 
@@ -130,6 +265,9 @@ within half a second.
 
 **Lift the wheels off the table for your first test.**
 
+These are the default bindings; **Controls** shows your active bindings. Motor
+roles use the ports selected in **Robot setup**.
+
 | Key | Action |
 |---|---|
 | `W` / `S` (or ↑ / ↓) | forward / reverse while held |
@@ -137,8 +275,8 @@ within half a second.
 | `W`+`A`, `W`+`D`, `S`+`A`, `S`+`D` | **arc**: steer while driving |
 | hold `Shift` | precision mode: 40 % of the normal speed, for lining up |
 | `1` `2` `3` `4` | speed 10 / 20 / 30 / 40 % |
-| `Q` / `E` | attachment 1 (port C) backwards / forwards while held |
-| `Z` / `X` | attachment 2 (port D) backwards / forwards while held |
+| `Q` / `E` | attachment 1 (default port C) backwards / forwards while held |
+| `Z` / `X` | attachment 2 (default port D) backwards / forwards while held |
 | `Space` | **emergency stop**, latched until you press `Enter` or click *Clear E-stop* |
 | `Esc` | stop now |
 | `R` | start / stop recording |
@@ -149,19 +287,20 @@ within half a second.
 slider sets how tight the curve is (tight = the inner wheel almost stops, wide =
 gentle curve). With a mouse, the corner buttons ↖ ↗ ↙ ↘ on the pad drive the arcs.
 
-- The robot only moves **while you hold a key** (deadman). Let go and it stops.
+- Manual driving only moves **while you hold a drive key or pad button**
+  (deadman). Let go and it stops.
 - Spins on the spot run at 60 % of the drive speed (setting `turn_factor`) so
   they are easier to stop at the right angle.
 - Opposite keys cancel (`W+S` = stop).
-- The speed cannot go above your `MAX_DRIVE_PCT` (**40 %**). Speed is converted
-  exactly like your gyroDrive: `MAX_DEG * speed / 100` deg/s.
+- Manual drive speed cannot go above the effective `MAX_DRIVE_PCT` (**40 %**
+  by default). It is converted as `MAX_DEG * speed / 100` deg/s.
 - Speeds ramp up smoothly (setting `accel`). Stops use `motor.HOLD`.
 
 ### Attachments
 
 The **Attachments** box shows each attachment's live position in degrees.
 Ports, names and speed are in ⚙ settings (`attachments`); the speed slider
-works like your `attachmentTo` speed (% of `ATT_MAX_DEG`, 1000 deg/s). If no
+uses percent of `ATT_MAX_DEG` (1000 deg/s by default). If no
 motor is plugged in, it shows *no motor*. *Set attachment positions to 0*
 calls the current position 0, the same as your `resetAttachment()`.
 
@@ -178,12 +317,15 @@ calls the current position 0, the same as your `resetAttachment()`.
 
 What is recorded for every movement:
 
-- **Distance** = `abs(port F encoder degrees) / DEG_PER_CM`. This is exactly
-  what your gyroDrive measures, so `gyroDrive(distance)` turns port F by the
-  same number of degrees. Key-hold time is never used.
+- **Distance in centimeters** = `abs(configured left motor encoder change) / DEG_PER_CM`.
+  Key-hold time is never used. Export converts that distance to the selected
+  PID's supported units: centimeters, motor degrees, or rotations. The bundled
+  legacy PID measures F and takes centimeters; the Blocks template measures B
+  and takes motor degrees before any wiring remap.
 - **Headings** from the gyro in your `getYaw()` frame (clockwise positive),
   continuous across ±180°.
-- Start and end heading, duration, raw encoder values for F and E, speed and
+- Start and end heading, duration, raw encoder values for the configured left
+  and right motors, speed and
   notes (for example, a warning if the robot turned while driving straight).
 
 Good to know:
@@ -204,24 +346,27 @@ Click a movement to edit it: type, distance, target heading, speed, the
 up or down, duplicate, delete, insert a new movement, clear the route, undo and
 redo. *Save route* downloads a `.route.json` file you can open again later.
 
-**Arcs** are recorded with how far **each** wheel went (left = port F, right =
-port E) and the heading at the end. They export as
-`gyroArc(left_cm, right_cm, speed, end_heading)`. Your PID file has no arc
-function, so the export adds a small `gyroArc` helper below your code. It
-reuses your `HeadingPID`, `KP_DRIVE`, `MAX_DEG` and `DEG_PER_CM`, keeps the wheels at the
-recorded ratio and lets the gyro steer the heading smoothly to the end heading.
-Your own functions are not changed. If you prefer only your own functions,
+**Arcs** are recorded with how far **each configured wheel** went and the
+heading at the end. The generated helper takes centimeter wheel distances:
+`gyroArc(left_cm, right_cm, speed, end_heading)`, independently of the PID's
+straight-drive distance units. It requires compatible heading-PID dependencies
+such as `HeadingPID`, `KP_DRIVE`, `MAX_DEG` and `DEG_PER_CM`, keeps the wheels at
+the recorded ratio and lets the gyro steer toward the end heading. Full-program
+export adapts wiring to the selected ports. If you prefer only your own functions,
 select the arc and click **Convert to turn + drive** (same end position and
 heading, straighter path).
 
 **Attachment moves** are recorded when you let go of `Q`/`E`/`Z`/`X` and the
-attachment stops. They export as `attachmentTo(port.C, 241, 40)` (your
-function), with `resetAttachment(port.C)` at the start of the route. Pressing
+attachment stops. With the bundled PID and default attachment port, an example
+is `attachmentTo(port.C, 241, 40)`. Actual calls and startup resets follow the
+selected PID, ports, and attachment startup settings. Pressing
 the same attachment key twice in a row merges into one move.
 
 ## 11. Export autonomous code
 
-The bottom panel always shows the generated code. Example of the format:
+The bottom panel always shows the generated code. This example uses the bundled
+legacy PID, default ports, and centimeter distance arguments. Other profiles
+use their detected function arguments and units:
 
 ```python
 def recorded_run():
@@ -236,10 +381,11 @@ def recorded_run():
 
 Rules the generator follows:
 
-- Headings are **absolute** gyro headings, never relative turn angles.
+- Route headings are **absolute** gyro headings. Generated turn arguments honor
+  the selected PID's absolute/relative turn contract.
 - Reverse = **positive distance, negative speed**. Distances are never negative.
-- Turn direction (`right`/`left`) is filled in from the recorded turn, even
-  though your doubleTurn decides direction from the heading error.
+- Turn direction comes from the recorded turn where the PID contract requires
+  it. The bundled `doubleTurn` decides direction from the heading error.
 
 Buttons:
 
@@ -298,38 +444,51 @@ READY*, and everything else (simulator, editor, code generation) still works.
 The text protocol between the app and the receiver is documented in
 `hub/protocol.py` (`D` drive, `S` stop, `H` heartbeat, `Z` reset gyro, `T`
 telemetry). The receiver reads the same values your PID code reads:
-`motor.relative_position(port.F/E)` and `motion_sensor.tilt_angles()[0]`.
+`motor.relative_position()` for the configured motor ports and
+`motion_sensor.tilt_angles()[0]` for yaw. F/E are the legacy defaults.
 
 `spikecomm` was not used. USB is offered as *experimental*: LEGO documents only
 Bluetooth, and community tools report the same framing over the USB serial port.
 
 ## 14. Safety features
 
-The robot stops when: you release the keys · Space (latched) · Esc · STOP
+**Manual driving, with the receiver running:** stop triggers include releasing
+the keys or pad buttons · Space (latched) · Esc · STOP
 button · the browser window loses focus or is hidden · the browser tab closes ·
 the app quits · no telemetry arrives for 1.2 s (controls disabled, *LINK LOST*)
-· the browser stops confirming held keys for 0.4 s · **the hub hears nothing for
-0.5 s** (watchdog inside `receiver.py`, works even if the laptop crashes or
-Bluetooth drops).
+· the browser stops confirming held keys for 0.4 s · **the receiver hears nothing
+for 0.5 s**. These are default timeouts. The watchdog runs inside `receiver.py`
+and does not depend on the laptop remaining alive or Bluetooth staying connected.
 
-Also: controls are disabled until you connect; the speed is capped by the app
-**and** again on the hub (`MAX_DEG * MAX_DRIVE_PCT / 100` = 440 deg/s, never
-above 1100); connecting or exporting never starts a route; the simulator never
-sends motor commands.
+**Autonomous execution:** the generated program replaces the receiver, so the
+receiver watchdog and manual-input leases do not protect arbitrary PID loops.
+App stop actions request a hub program stop while communication is available;
+laptop failure or Bluetooth loss does not guarantee an autonomous stop. An
+export depends on its PID's own timeouts and cleanup. The bundled legacy PID
+retains unbounded drive/turn loops; preview process timeouts do not add a physical
+watchdog to those exports.
+
+Manual controls stay disabled until the receiver handshake completes. Manual
+drive speed is capped by the app **and** receiver (`MAX_DEG * MAX_DRIVE_PCT / 100`,
+440 deg/s with the default calibration, with an 1100 deg/s receiver ceiling).
+Connecting or exporting never starts a route; the simulator sends no physical
+motor commands. These software behaviors are not a physical-hub verification.
 
 ## 15. Known limitations and things to check
 
-**Tested here:** 84 automated tests, including the real-robot code path against a fake hub that speaks the LEGO protocol byte for byte (see `tests/`), the app launched and driven
+**Original baseline verification:** 84 automated tests, including the real-robot code path against a fake hub that speaks the LEGO protocol byte for byte (see `tests/`), the app launched and driven
 in a headless Chromium browser in simulator mode, including recording, arc conversion,
 preview, emergency stop and settings.
 
-**Not tested here: anything with a physical hub.** I did not have your robot,
-so Bluetooth connection, receiver upload, the tunnel API, real telemetry and
-real driving are untested. The `.bat` scripts were written for Windows but could
-not be run on Windows here. Please do your first real test with the wheels
-lifted and tell me what the log says.
+**Baseline boundaries:** no physical hub or native Windows execution was tested
+in that original review. Later checks and connection attempts are recorded in
+[IMPLEMENTATION.md](IMPLEMENTATION.md); successful physical receiver startup,
+real driving, and native Windows/Linux execution remain unverified. The CI
+matrix defines checks, not evidence that they ran remotely.
 
-Things the tools found in your PID system (nothing was changed):
+The historical findings in [BUG_REPORT.md](BUG_REPORT.md) describe the original
+commit, not a claim that all findings are fixed. The following limitations
+describe the unchanged bundled legacy PID, not every imported PID:
 
 1. **The ±180° wrap.** If SPIKE's yaw reads from -180 to +180 (a community
    report says it does), your `doubleTurn` and `HeadingPID` use

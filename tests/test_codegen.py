@@ -1,4 +1,5 @@
 """Code generation uses YOUR functions with absolute headings."""
+import ast
 import hashlib
 
 import pytest
@@ -6,6 +7,12 @@ import pytest
 from app.code_generator import build_program, generate_route_code, patch_constants
 from app.route_model import Movement, Route
 from tests.conftest import PID_PATH
+
+
+@pytest.fixture(autouse=True)
+def legacy_startup(settings):
+    """Retain regression coverage for saved settings predating startup profiles."""
+    settings.data.pop("startup", None)
 
 
 def route_from(*moves):
@@ -16,7 +23,9 @@ def route_from(*moves):
 
 
 def body(code):
-    return [ln.strip().split("  #")[0] for ln in code.splitlines() if ln.startswith("    ")]
+    tree = ast.parse(code)
+    route = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "recorded_run")
+    return [ln.strip().split("  #")[0] for ln in code.splitlines()[route.lineno:route.end_lineno]]
 
 
 def example_route():
@@ -89,11 +98,11 @@ def test_arcs_use_gyroArc_with_both_wheel_distances(settings, pid_source):
         Movement(type="arc_rev_right", distance_cm=12, right_cm=4.8, speed=25, start_heading=-40,
                  end_heading=-10, target_heading=-10))
     gen = generate_route_code(r, settings)
-    assert body(gen.code)[1:] == ["gyroArc(6.3, 15.8, 30, -40)", "gyroArc(12, 4.8, -25, -10)"]
+    assert body(gen.code)[1:] == ["gyroArc(6.3, 15.8, 30, -40, -40)", "gyroArc(12, 4.8, -25, -10, 30)"]
     assert "gyroDrive" not in gen.code          # never silently turned into a straight drive
     assert gen.arcs == 2
     text = build_program(pid_source, r, settings).text
-    assert text.count("def gyroArc(leftCm, rightCm, speed, target):") == 1
+    assert text.count("def gyroArc(leftCm, rightCm, speed, target, sweep=None):") == 1
     assert "def doubleTurn(heading, direction, speed):" in text      # theirs untouched
     compile(text, "x.py", "exec")
 
@@ -111,7 +120,10 @@ def test_attachments_generate_reset_and_attachmentTo(settings, pid_source):
     )
     lines = body(generate_route_code(r, settings).code)
     assert lines == ["resetGyro()", "resetAttachment(port.C)", "resetAttachment(port.D)",
-                     "gyroDrive(20, 30, 0)", "attachmentTo(port.C, 198, 60)", "attachmentTo(port.D, -90, 40)"]
+                     "gyroDrive(20, 30, 0)", "if (attachmentTo(port.C, 198, 60)) is False:",
+                     "raise RuntimeError('Attachment movement #2 failed')",
+                     "if (attachmentTo(port.D, -90, 40)) is False:",
+                     "raise RuntimeError('Attachment movement #3 failed')"]
     compile(build_program(pid_source, r, settings).text, "x.py", "exec")
     with pytest.raises(ValueError):
         build_program(pid_source.replace("def attachmentTo", "def renamedTo"), r, settings)
@@ -141,10 +153,10 @@ def test_export_keeps_pid_code_and_disables_run5(settings, pid_source):
 def test_export_reports_changed_calibration(settings, pid_source):
     settings.cal["DEG_PER_CM"] = 19.4
     res = build_program(pid_source, example_route(), settings)
-    assert "DEG_PER_CM = 19.4    # EXPORT CHANGED from 18.95" in res.text
+    assert "DEG_PER_CM = 19.4    # 360 /" in res.text
     assert any("DEG_PER_CM: 18.95 -> 19.4" in r for r in res.report)
     # the other values are untouched
-    src, rep = patch_constants(pid_source, settings)
+    _src, rep = patch_constants(pid_source, settings)
     assert len(rep) == 1
 
 
