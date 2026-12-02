@@ -4,7 +4,7 @@
 
 **50 verification agents completed 50 distinct review scopes.** Their initial snapshots contained 18 PASS, 30 FAIL, and 2 LIMITED verdicts. Confirmed regressions were reproduced, fixed, and covered by new regression tests before publication.
 
-- Complete Python suite: **930 passed in 35.20s** (macOS arm64, Python 3.14.6). All release regressions are in the normal `tests/` discovery directory.
+- Complete Python suite: **933 passed in 36.58s** (macOS arm64, Python 3.14.6), including the Windows CI follow-up. All release regressions are in the normal `tests/` discovery directory.
 - Complete Node suite: **97 passed**, discovered by `scripts/run_node_tests.cjs`.
 - Isolated Chromium acceptance: automatic PID inference → motor selection → save → simulator preview; malformed-source recovery; retained motor choices; live Log dialog; desktop STOP dock without covering route actions.
 - Focused Ruff, JavaScript/Bash syntax, and Git whitespace checks passed.
@@ -41,3 +41,5 @@ The 50 numbered files under [`prepush/`](prepush/) are point-in-time records. So
 - The GitHub Actions workflow supplies macOS/Windows/Linux automated checks for Python 3.11 and 3.14. Native Bluetooth/USB and desktop interaction on Windows/Linux are separate from those automated checks.
 
 The current matrix results are available under [Desktop checks](https://github.com/AaravStar123/drive-to-code/actions/workflows/desktop-tests.yml).
+
+The first matrix run passed both macOS/Linux Python versions. Windows identified a POSIX-permission-only test assertion and a snapshot ordering race; both were corrected before the next matrix run. Snapshot reply correlation has three added deterministic regressions in `tests/test_snapshot_request_order.py`.

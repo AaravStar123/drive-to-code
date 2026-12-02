@@ -62,7 +62,7 @@ The GitHub Actions matrix covers macOS, Windows, and Linux with Python 3.11 and 
 
 ## Verification
 
-- **930 Python tests passed in 35.20 seconds** on macOS arm64 / Python 3.14.6 (pre-push complete run, including all relocated release regressions).
+- **933 Python tests passed in 36.58 seconds** on macOS arm64 / Python 3.14.6 (including release regressions and the Windows CI follow-up).
 - **97 Node tests passed**, covering controls, persistence, diagnostics, setup, logs, and HTTP/WebSocket route ordering.
 - JavaScript syntax checks, Bash syntax checks, and diff whitespace checks passed.
 - A real Chromium desktop acceptance workflow passed at 1440×1080 and 1280×800:
@@ -97,6 +97,8 @@ Screenshots: [desktop](verification/desktop-overview.png), [setup review](verifi
 All 50 review scopes completed. Initial results were 18 PASS, 30 FAIL, and 2 LIMITED; the confirmed regressions were then corrected and checked in the combined suites. Read the [pre-push verification summary](verification/PRE_PUSH.md) for the fixes, test evidence, and remaining validation boundaries. Individual initial FAIL headings are historical review snapshots, not the final regression-test result.
 
 The header now has a **Log** button with live history and copying. Persistent STOP controls use reserved layout space. A real isolated Chromium pass verified automatic PID setup, remapped preview, live logging, and non-overlapping controls at desktop sizes.
+
+The first native CI matrix passed macOS/Linux on both Python versions. Windows exposed a POSIX-only permission assertion and a recording snapshot race. The assertion now applies only where POSIX permissions exist; telemetry requests now correlate replies with their command sequence instead of accepting an already-in-flight periodic packet. Three deterministic regressions cover same-tick replies, sequence wrap, and concurrent requests.
 
 ## Audit and Remaining Boundaries
 

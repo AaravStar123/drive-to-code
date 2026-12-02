@@ -439,7 +439,7 @@ class ReceiverClient:
         self.on_telemetry: Callable[[P.Telemetry], None] = lambda t: None
         self.on_event: Callable[[str], None] = lambda s: None
         self._acks: dict[tuple, asyncio.Future] = {}
-        self._telemetry_waiters = set()
+        self._telemetry_waiters: dict[asyncio.Future, int] = {}
         self.connected = False
         self.hub_name = ""
         self.battery = None
@@ -460,8 +460,11 @@ class ReceiverClient:
                 self.last_telemetry = time.monotonic()
                 self.telemetry = msg
                 self.telemetry_received.set()
-                for fut in tuple(self._telemetry_waiters):
-                    if not fut.done():
+                for fut, requested_seq in tuple(self._telemetry_waiters.items()):
+                    # A periodic packet already in flight can arrive after G was
+                    # queued. Only an applied command at/after this request proves
+                    # the snapshot crossed its reset/stop boundary (including wrap).
+                    if not fut.done() and 0 <= msg.seq < 100000 and (msg.seq - requested_seq) % 100000 < 50000:
                         fut.set_result(msg)
                 self._notify(self.on_telemetry, msg)
             elif isinstance(msg, P.Ready):
@@ -543,15 +546,16 @@ class ReceiverClient:
 
     async def request_telemetry(self, timeout: float = 1.5) -> P.Telemetry:
         fut = asyncio.get_running_loop().create_future()
-        self._telemetry_waiters.add(fut)
+        sequence = self._next()
+        self._telemetry_waiters[fut] = sequence
         try:
             async with asyncio.timeout(timeout):
-                await self._send_text(P.cmd_get_telemetry(self._next()))
+                await self._send_text(P.cmd_get_telemetry(sequence))
                 return await fut
         except asyncio.TimeoutError:
             raise HubError("fresh telemetry was not received") from None
         finally:
-            self._telemetry_waiters.discard(fut)
+            self._telemetry_waiters.pop(fut, None)
             if not fut.done():
                 fut.cancel()
             elif not fut.cancelled():

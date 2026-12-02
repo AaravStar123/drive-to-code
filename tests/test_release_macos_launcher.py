@@ -89,7 +89,9 @@ def test_atomic_records_have_private_permissions_and_no_temporary_files(mac):
     run = mac.HostRun(mac.ROOT, TOKEN)
     run.cancel_startup()
     assert json.loads(run.cancel.read_text()) == {"token": TOKEN}
-    assert run.cancel.stat().st_mode & 0o777 == 0o600
+    # This Darwin helper is mocked on Windows, whose ACLs are not POSIX mode bits.
+    if os.name == "posix":
+        assert run.cancel.stat().st_mode & 0o777 == 0o600
     assert list(run.cancel.parent.iterdir()) == [run.cancel]
 
 
