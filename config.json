@@ -1,7 +1,7 @@
 {
   "calibration": {
     "DEG_PER_CM": 18.95,
-    "MAX_DRIVE_PCT": 75,
+    "MAX_DRIVE_PCT": 100,
     "MAX_DEG": 1100
   },
   "hub": {

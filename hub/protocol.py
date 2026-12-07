@@ -54,7 +54,7 @@ STATE_NAMES = {0: "idle", 1: "driving", 2: "watchdog stop", 3: "resetting gyro"}
 DEFAULT_WATCHDOG_MS = 500
 DEFAULT_TELEMETRY_MS = 50
 HARD_MAX_DPS = 1100   # same as your MAX_DEG; the receiver never exceeds this
-HARD_DRIVE_DPS = 825  # wheels: 75 % of HARD_MAX_DPS; the receiver never drives faster
+HARD_DRIVE_DPS = 1100  # wheels: full speed, bounded by the configured drive limit
 NO_MOTOR = -999999
 
 

@@ -23,11 +23,11 @@ RETIRED_CALIBRATION = ("KP_DRIVE", "KI_DRIVE", "KD_DRIVE", "KP_TURN", "KP_SINGLE
                        "MIN_TURN_DEG", "TURN_TOLERANCE")
 
 # Drive speeds can never exceed this percentage of MAX_DEG.
-SPEED_CAP_PCT = 75
+SPEED_CAP_PCT = 100
 
 DEFAULTS: dict = {
     "calibration": {
-        "DEG_PER_CM": 18.95, "MAX_DRIVE_PCT": 75, "MAX_DEG": 1100,
+        "DEG_PER_CM": 18.95, "MAX_DRIVE_PCT": SPEED_CAP_PCT, "MAX_DEG": 1100,
     },
     "hub": {
         "left_port": "F", "right_port": "E",
@@ -135,7 +135,7 @@ _CAPPED_SPEEDS = (("calibration", "MAX_DRIVE_PCT"), ("driving", "default_speed")
 
 
 def _cap_legacy_speeds(values):
-    """Older config.json files may hold drive speeds above the 75 % cap.
+    """Older config.json files may hold drive speeds above the 100 % cap.
 
     Loading such a file lowers them to the cap instead of refusing to start.
     The UI still rejects new values above the cap.

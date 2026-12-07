@@ -58,7 +58,7 @@ def test_config_cannot_exceed_hard_limit(settings):
     hub.at(0.05, P.cmd_config(1, 5000, 10, 1))
     hub.at(0.2, P.cmd_drive(2, 3000, 3000, 800))
     hub.run(0.4)
-    assert speeds_at(hub, 0.35)[:2] == (P.HARD_DRIVE_DPS, P.HARD_DRIVE_DPS) == (825, 825)
+    assert speeds_at(hub, 0.35)[:2] == (P.HARD_DRIVE_DPS, P.HARD_DRIVE_DPS) == (1100, 1100)
 
 
 def test_stop_and_ack(settings):

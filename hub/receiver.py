@@ -28,7 +28,7 @@ LEFT_SIGN = 1    # @left_sign
 RIGHT_SIGN = 1   # @right_sign
 ATT_SIGN = [1, 1]   # @att_signs
 HARD_MAX_DPS = 1100
-HARD_DRIVE_DPS = 825   # wheels never exceed 75 % of 1100 deg/s
+HARD_DRIVE_DPS = 1100   # wheels support 100 % speed within the configured limit
 NO_MOTOR = -999999
 
 cfg = {'max_dps': 440, 'watchdog_ms': 500, 'telemetry_ms': 50}

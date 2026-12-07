@@ -198,6 +198,7 @@ def test_low_speed_requests_are_not_exceeded(settings):
 
 
 def test_speed_above_max_warns(settings):
+    settings.validated_update({"calibration": {"MAX_DRIVE_PCT": 75}})
     r = route_from(Movement(type="forward", distance_cm=10, speed=80))
     assert any("MAX_DRIVE_PCT" in w for w in generate_route_code(r, settings).warnings)
 

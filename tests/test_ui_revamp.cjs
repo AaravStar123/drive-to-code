@@ -134,22 +134,27 @@ test("preview reports how far the simulated run ends from the recorded end", () 
   assert.equal(previewGap(null, []), null);
 });
 
-test("arrow speed steps move by 5 % within min_speed and the 75 % cap; presets reach 75", () => {
+test("arrow speed steps reach 100 % and respect a lower configured cap", () => {
   const sent = [], slider = { value: "25" }, label = { textContent: "" };
   const context = run(app.slice(app.indexOf("const SPEED_STEP ="), app.indexOf("$(\"speed\").oninput")) +
     "this.stepSpeed = stepSpeed; this.clampSpeed = clampSpeed;",
-  { state: { status: { min_speed: 5, max_speed: 75, speed: 25 } }, $: (id) => (id === "speed" ? slider : label), send: (m) => sent.push(m), Math });
+  { state: { status: { min_speed: 5, max_speed: 100, speed: 25 } }, $: (id) => (id === "speed" ? slider : label), send: (m) => sent.push(m), Math });
   context.stepSpeed(1); assert.equal(+slider.value, 30);
   slider.value = "33"; context.stepSpeed(1); assert.equal(+slider.value, 35);
   slider.value = "33"; context.stepSpeed(-1); assert.equal(+slider.value, 30);
   slider.value = "73"; context.stepSpeed(1); assert.equal(+slider.value, 75);
-  const before = sent.length; context.stepSpeed(1); assert.equal(+slider.value, 75); assert.equal(sent.length, before, "no message at the cap");
+  context.stepSpeed(1); assert.equal(+slider.value, 80);
+  slider.value = "98"; context.stepSpeed(1); assert.equal(+slider.value, 100);
+  const before = sent.length; context.stepSpeed(1); assert.equal(+slider.value, 100); assert.equal(sent.length, before, "no message at the cap");
   slider.value = "6"; context.stepSpeed(-1); assert.equal(+slider.value, 5);
   context.stepSpeed(-1); assert.equal(+slider.value, 5);
-  assert.equal(context.clampSpeed(90), 75); assert.equal(context.clampSpeed(1), 5);
+  assert.equal(context.clampSpeed(90), 90); assert.equal(context.clampSpeed(101), 100); assert.equal(context.clampSpeed(1), 5);
   assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1))), { type: "speed", value: 5 });
   assert.match(app, /\/\^speed\(25\|40\|60\|75\)\$\//);
-  assert.match(html, /id="speed" type="range" min="5" max="75"/);
+  assert.match(html, /id="speed" type="range" min="5" max="100"/);
+  context.state.status.max_speed = 40;
+  slider.value = "38"; context.stepSpeed(1); assert.equal(+slider.value, 40);
+  assert.equal(context.clampSpeed(100), 40);
 });
 
 test("unified attachment motor: switch, U action, live hint, both-attachment movements in the editor", () => {

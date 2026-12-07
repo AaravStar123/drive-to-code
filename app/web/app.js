@@ -5,7 +5,7 @@
 
 const $ = (id) => document.getElementById(id);
 const state = {
-  status: { mode: "none", status: "disconnected", controls: false, estop: false, recording: false, speed: 25, max_speed: 75 },
+  status: { mode: "none", status: "disconnected", controls: false, estop: false, recording: false, speed: 25, max_speed: 100 },
   route: { movements: [], summary: {}, code: "", warnings: [] },
   tel: null, trail: [], selected: -1, tab: "route", fullProgram: "",
   preview: null, settings: null, routeGeneration: 0, fullReady: false,
@@ -197,7 +197,7 @@ new MutationObserver((records) => {
 }).observe(document.body, { subtree: true, childList: true });
 const SPEED_STEP = 5;
 function clampSpeed(v) {
-  const lo = +state.status.min_speed || 5, hi = +state.status.max_speed || 75;
+  const lo = +state.status.min_speed || 5, hi = +state.status.max_speed || 100;
   return Math.max(lo, Math.min(hi, Math.round(v)));
 }
 // Arrow keys (speed_up / speed_down) move the drive speed in 5 % steps.

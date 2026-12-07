@@ -296,7 +296,7 @@ roles use the ports selected in **Robot setup**.
 | `A` / `D` | spin left / right on the spot while held |
 | `W`+`A`, `W`+`D`, `S`+`A`, `S`+`D` | **arc**: steer while driving |
 | hold `Shift` | precision mode: 40 % of the normal speed, for lining up |
-| `↑` / `↓` | drive speed up / down by 5 % (between `min_speed` and the 75 % cap) |
+| `↑` / `↓` | drive speed up / down by 5 % (between `min_speed` and the configured cap, up to 100 %) |
 | `1` `2` `3` `4` | speed 25 / 40 / 60 / 75 % |
 | `Q` / `E` | attachment 1 (default port C) backwards / forwards while held |
 | `Z` / `X` | attachment 2 (default port D) backwards / forwards while held |
@@ -316,7 +316,7 @@ gentle curve). With a mouse, the corner buttons ↖ ↗ ↙ ↘ on the pad drive
 - Spins on the spot run at 60 % of the drive speed (setting `turn_factor`) so
   they are easier to stop at the right angle.
 - Opposite keys cancel (`W+S` = stop).
-- Manual drive speed cannot go above the effective `MAX_DRIVE_PCT` (**75 %**
+- Manual drive speed cannot go above the effective `MAX_DRIVE_PCT` (**100 %**
   by default, and it can never be set higher). It is converted as `MAX_DEG * speed / 100` deg/s.
 - Speeds ramp up smoothly (setting `accel`). Stops use `motor.HOLD`.
 
@@ -520,10 +520,12 @@ stops it.
 
 Manual controls stay disabled until the receiver handshake completes. Manual
 drive speed is capped by the app **and** receiver (`MAX_DEG * MAX_DRIVE_PCT / 100`,
-825 deg/s with the default calibration, and the receiver never lets the wheels
-go above 825 deg/s = 75 % of 1100; attachments keep the 1100 deg/s ceiling).
+1100 deg/s with the default calibration, with a 1100 deg/s receiver ceiling
+for both wheels and attachments).
 An older `config.json` with a higher `MAX_DRIVE_PCT`, `default_speed` or
-`min_speed` is lowered to 75 % when it loads.
+`min_speed` is lowered to 100 % when it loads. Existing lower limits are preserved;
+set **Top drive speed (%)** to 100 in Settings to enable the full slider range.
+Reconnect after updating so automatic receiver upload replaces the old 75 % ceiling.
 Connecting or exporting never starts a route; the simulator sends no physical
 motor commands. These software behaviors are not a physical-hub verification.
 
@@ -545,7 +547,7 @@ commit, not a claim that all findings are fixed.
 1. **Settling between movements.** Drives decelerate into their target, so the
    next movement starts from (nearly) rest. If replays still drift on your
    robot, set ⚙ `codegen → settle_ms` to 150 to pause between movements.
-2. Drive and arc speeds are capped at `MAX_DRIVE_PCT` (75 % by default and at most); spins are capped too; the
+2. Drive and arc speeds are capped at `MAX_DRIVE_PCT` (100 % by default and at most); spins are capped too; the
    generator warns when a recorded speed is above it.
 
 Other limitations: the simulator is a model (no wheel slip, perfect gyro);
