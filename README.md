@@ -223,7 +223,7 @@ To do it by hand, close the app and run **`scripts\upload_receiver.bat`**
 hubs, uploads the receiver to slot 19 and does *not* start it. Add
 `--hub AA:BB:CC:DD:EE:FF` to pick one hub.
 
-After updating the app, the hub needs the new receiver (protocol 3) once;
+After updating the app, the hub needs the new receiver (protocol 4) once;
 *Connect* does this for you unless automatic upload is turned off.
 
 ## 6. Start the receiver
@@ -292,13 +292,15 @@ roles use the ports selected in **Robot setup**.
 
 | Key | Action |
 |---|---|
-| `W` / `S` (or ↑ / ↓) | forward / reverse while held |
-| `A` / `D` (or ← / →) | spin left / right on the spot while held |
+| `W` / `S` | forward / reverse while held |
+| `A` / `D` | spin left / right on the spot while held |
 | `W`+`A`, `W`+`D`, `S`+`A`, `S`+`D` | **arc**: steer while driving |
 | hold `Shift` | precision mode: 40 % of the normal speed, for lining up |
-| `1` `2` `3` `4` | speed 10 / 20 / 30 / 40 % |
+| `↑` / `↓` | drive speed up / down by 5 % (between `min_speed` and the 75 % cap) |
+| `1` `2` `3` `4` | speed 25 / 40 / 60 / 75 % |
 | `Q` / `E` | attachment 1 (default port C) backwards / forwards while held |
 | `Z` / `X` | attachment 2 (default port D) backwards / forwards while held |
+| `U` | **unified attachment motor** on / off: both attachments on one set of keys |
 | `Space` | **emergency stop**, latched until you press `Enter` or click *Clear E-stop* |
 | `Esc` | stop now |
 | `R` | start / stop recording |
@@ -314,8 +316,8 @@ gentle curve). With a mouse, the corner buttons ↖ ↗ ↙ ↘ on the pad drive
 - Spins on the spot run at 60 % of the drive speed (setting `turn_factor`) so
   they are easier to stop at the right angle.
 - Opposite keys cancel (`W+S` = stop).
-- Manual drive speed cannot go above the effective `MAX_DRIVE_PCT` (**40 %**
-  by default). It is converted as `MAX_DEG * speed / 100` deg/s.
+- Manual drive speed cannot go above the effective `MAX_DRIVE_PCT` (**75 %**
+  by default, and it can never be set higher). It is converted as `MAX_DEG * speed / 100` deg/s.
 - Speeds ramp up smoothly (setting `accel`). Stops use `motor.HOLD`.
 
 ### Attachments
@@ -325,6 +327,40 @@ Ports, names and speed are in ⚙ settings (`attachments`); the speed slider
 uses percent of `ATT_MAX_DEG` (1000 deg/s by default). If no
 motor is plugged in, it shows *no motor*. *Set attachment positions to 0*
 calls the current position 0.
+
+Both attachment motors run **inverted by default** (`att1_inverted` and
+`att2_inverted` are `true`): `E`/`X` turn the motor the other way than in
+earlier versions. Manual control, the hub receiver and exported programs all
+use the same direction. Untick *Reversed* for an attachment in **Robot setup** to
+flip it back. An existing `config.json` keeps the values it already has.
+
+### Unified attachment motor
+
+For a mechanism driven by both attachment motors, switch on **Unified
+attachment motor** in the Attachments box (or press `U`). Then:
+
+- **Turning it on lines them up first.** Both attachments stop, attachment 2
+  runs to attachment 1's current position (in the same logical direction, so
+  *Reversed* settings are respected), and only then do the keys work again.
+  The app refuses with a clear message if either attachment motor is not
+  plugged in, or if you are not connected.
+- **One set of keys.** `Q`/`E` and `Z`/`X` both move *both* attachments with the
+  same speed and direction (opposite keys cancel). Both rows in the
+  Attachments box move together.
+- **Recording.** A unified move is recorded as one *Both attachments*
+  movement to a single target. Turning the mode on while recording also
+  records the line-up (a *Both attachments* movement to attachment 1's
+  position), and the route remembers that it used the mode. If the mode is
+  already on when recording starts, both attachments are zeroed together.
+- **Export and simulator.** *Both attachments* movements export as
+  `attachments_together(position, speed)`: both motors run to that target at
+  the same time. The program stays self-contained and the simulator replays it.
+- **Turning it off** returns to separate control. The setting
+  (`attachments.unified`, default off) is saved; when it is on, *Connect* lines
+  the attachments up again (or turns it off for that connection, with a
+  message, if a motor is missing). Change it with the switch, not ⚙ settings.
+- Lining up uses the receiver's `P` command (protocol 4). *Connect* uploads the
+  new receiver automatically.
 
 ## 10. Record
 
@@ -484,7 +520,10 @@ stops it.
 
 Manual controls stay disabled until the receiver handshake completes. Manual
 drive speed is capped by the app **and** receiver (`MAX_DEG * MAX_DRIVE_PCT / 100`,
-440 deg/s with the default calibration, with an 1100 deg/s receiver ceiling).
+825 deg/s with the default calibration, and the receiver never lets the wheels
+go above 825 deg/s = 75 % of 1100; attachments keep the 1100 deg/s ceiling).
+An older `config.json` with a higher `MAX_DRIVE_PCT`, `default_speed` or
+`min_speed` is lowered to 75 % when it loads.
 Connecting or exporting never starts a route; the simulator sends no physical
 motor commands. These software behaviors are not a physical-hub verification.
 
@@ -506,7 +545,7 @@ commit, not a claim that all findings are fixed.
 1. **Settling between movements.** Drives decelerate into their target, so the
    next movement starts from (nearly) rest. If replays still drift on your
    robot, set ⚙ `codegen → settle_ms` to 150 to pause between movements.
-2. Drive and arc speeds are capped at `MAX_DRIVE_PCT` (40 % by default); the
+2. Drive and arc speeds are capped at `MAX_DRIVE_PCT` (75 % by default and at most); spins are capped too; the
    generator warns when a recorded speed is above it.
 
 Other limitations: the simulator is a model (no wheel slip, perfect gyro);

@@ -7,19 +7,21 @@
   "use strict";
 
   const ACTIONS = [
-    ["drive_forward", "Drive forward", "Drive", true, "KeyW", "ArrowUp"],
-    ["drive_reverse", "Drive reverse", "Drive", true, "KeyS", "ArrowDown"],
-    ["turn_left", "Turn left", "Drive", true, "KeyA", "ArrowLeft"],
-    ["turn_right", "Turn right", "Drive", true, "KeyD", "ArrowRight"],
+    ["drive_forward", "Drive forward", "Drive", true, "KeyW"],
+    ["drive_reverse", "Drive reverse", "Drive", true, "KeyS"],
+    ["turn_left", "Turn left", "Drive", true, "KeyA"],
+    ["turn_right", "Turn right", "Drive", true, "KeyD"],
     ["precision", "Precision / slow", "Drive", true, "ShiftLeft", "ShiftRight"],
     ["attachment_1_reverse", "Attachment 1 −", "Attachments", true, "KeyQ"],
     ["attachment_1_forward", "Attachment 1 +", "Attachments", true, "KeyE"],
     ["attachment_2_reverse", "Attachment 2 −", "Attachments", true, "KeyZ"],
     ["attachment_2_forward", "Attachment 2 +", "Attachments", true, "KeyX"],
-    ["speed10", "Speed 10%", "Drive", false, "Digit1"],
-    ["speed20", "Speed 20%", "Drive", false, "Digit2"],
-    ["speed30", "Speed 30%", "Drive", false, "Digit3"],
-    ["speed40", "Speed 40%", "Drive", false, "Digit4"],
+    ["speed_up", "Speed +5%", "Drive", false, "ArrowUp"],
+    ["speed_down", "Speed −5%", "Drive", false, "ArrowDown"],
+    ["speed25", "Speed 25%", "Drive", false, "Digit1"],
+    ["speed40", "Speed 40%", "Drive", false, "Digit2"],
+    ["speed60", "Speed 60%", "Drive", false, "Digit3"],
+    ["speed75", "Speed 75%", "Drive", false, "Digit4"],
     ["record_toggle", "Start / stop recording", "Recording", false, "KeyR"],
     ["stop", "Stop now", "Safety", false, "Escape"],
     ["estop", "Latch emergency stop", "Safety", false, "Space"],
@@ -34,6 +36,7 @@
     ["restart_receiver", "Restart receiver", "Code", false],
     ["save_route", "Save route", "Route", false], ["open_route", "Open route", "Route", false],
     ["new_route", "New route", "Route", false],
+    ["unified_toggle", "Unified attachment motor on / off", "Attachments", false, "KeyU"],
     ["zero_attachments", "Zero attachment positions", "Attachments", false],
     ["zero_attachment_1", "Zero attachment 1", "Attachments", false],
     ["zero_attachment_2", "Zero attachment 2", "Attachments", false],
@@ -100,6 +103,34 @@
     if (collision) throw new Error(`${formatBinding(collision.binding)} is already bound to ${BY_ID.get(collision.other).label}${collision.action === collision.other ? " (duplicate)" : `; conflicts with ${BY_ID.get(collision.action).label}`}.`);
     return { name: value.name.trim(), bindings };
   }
+  // Profiles saved before the arrow keys changed speed: the speed presets had
+  // other ids, and the arrows were alternate drive keys. Bring them up to date
+  // so a stored or imported profile never loads with arrows still driving.
+  const LEGACY_PRESETS = [["speed10", "speed25"], ["speed20", "speed40"], ["speed30", "speed60"], ["speed40", "speed75"]];
+  const DRIVE_IDS = ["drive_forward", "drive_reverse", "turn_left", "turn_right"];
+  const ARROWS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+  const NEW_DEFAULTS = [["unified_toggle", "KeyU"]];
+  function migrateProfile(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value) || !value.bindings || typeof value.bindings !== "object" || Array.isArray(value.bindings)) return value;
+    const old = value.bindings, bindings = { ...old };
+    if (["speed10", "speed20", "speed30"].some((id) => Object.hasOwn(old, id))) {
+      // The four presets keep their keys (1-4 by default) and move to 25/40/60/75 %.
+      for (const [from] of LEGACY_PRESETS) delete bindings[from];
+      for (const [from, to] of LEGACY_PRESETS) bindings[to] = Object.hasOwn(old, from) ? old[from] : [];
+    }
+    const legacy = !Object.hasOwn(old, "speed_up") && !Object.hasOwn(old, "speed_down");
+    const plainUsed = (code) => Object.values(bindings).some((list) => Array.isArray(list) && list.some((b) => b && typeof b === "object" && b.code === code && !MODS.some((m) => b[m])));
+    // Actions added later get their default key when an older profile leaves it free.
+    for (const [id, code] of NEW_DEFAULTS) if (!Object.hasOwn(old, id)) bindings[id] = plainUsed(code) ? [] : [binding(code)];
+    if (!legacy) return { ...value, bindings };
+    const plainArrow = (b) => b && typeof b === "object" && ARROWS.includes(b.code) && !MODS.some((m) => b[m]);
+    for (const id of DRIVE_IDS) if (Array.isArray(bindings[id])) bindings[id] = bindings[id].filter((b) => !plainArrow(b));
+    const used = (code) => Object.values(bindings).some((list) => Array.isArray(list) && list.some((b) => plainArrow(b) && b.code === code));
+    bindings.speed_up = used("ArrowUp") ? [] : [binding("ArrowUp")];
+    bindings.speed_down = used("ArrowDown") ? [] : [binding("ArrowDown")];
+    return { ...value, bindings };
+  }
+
   const DEFAULT_PROFILE = validateProfile({ name: "Default", bindings: Object.fromEntries(ACTIONS.map((a) => [a.id, a.codes.map((code) => binding(code))])) });
 
   function formatBinding(value) {
@@ -248,7 +279,7 @@
         if (text) {
           const saved = JSON.parse(text);
           if (saved.version !== 1 || !Array.isArray(saved.profiles) || !saved.profiles.length || saved.profiles.length > 32) throw new Error("Invalid stored profile collection.");
-          const profiles = saved.profiles.map(validateProfile);
+          const profiles = saved.profiles.map((p) => validateProfile(migrateProfile(p)));
           if (new Set(profiles.map((p) => p.name)).size !== profiles.length || !profiles.some((p) => p.name === saved.active)) throw new Error("Invalid stored profile names.");
           this.profiles = profiles; this.active = saved.active;
         }
@@ -417,7 +448,7 @@
         const selected = file.files[0]; if (!selected) return;
         try {
           if (selected.size > 100000) throw new Error("Profile file is too large (maximum 100 KB).");
-          const profile = validateProfile(JSON.parse(await selected.text()));
+          const profile = validateProfile(migrateProfile(JSON.parse(await selected.text())));
           applyProfile(store.save(profile, { replace: false })); report(`Imported ${profile.name}.`);
         } catch (error) { report(`Import failed: ${error.message}`, true); }
         file.value = "";
@@ -462,7 +493,7 @@
       setEnabled: (enabled) => engine.setEnabled(enabled),
       selectProfile(name) { applyProfile(store.select(name)); },
       saveProfile(profile, options) { applyProfile(store.save(profile, options)); },
-      importProfile(text) { applyProfile(store.save(validateProfile(JSON.parse(text)), { replace: false })); },
+      importProfile(text) { applyProfile(store.save(validateProfile(migrateProfile(JSON.parse(text))), { replace: false })); },
       exportProfile() { return JSON.stringify(engine.profile, null, 2); },
       resetAction(action) {
         if (!BY_ID.has(action)) throw new Error("Unknown action.");
@@ -472,5 +503,5 @@
       get profile() { return clone(engine.profile); }, get active() { return new Set(engine.active); },
     };
   }
-  return { ACTIONS, HOLD_ACTIONS, DEFAULT_PROFILE, STORAGE_KEY, binding, normalizeBinding, signature, conflicts, validateProfile, formatBinding, fromEvent, InputEngine, ProfileStore, createBrowser };
+  return { ACTIONS, HOLD_ACTIONS, DEFAULT_PROFILE, STORAGE_KEY, binding, normalizeBinding, signature, conflicts, validateProfile, migrateProfile, formatBinding, fromEvent, InputEngine, ProfileStore, createBrowser };
 });

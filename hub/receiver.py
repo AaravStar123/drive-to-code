@@ -20,7 +20,7 @@ import runloop
 import time
 from hub import port, motion_sensor
 
-PROTO = 3
+PROTO = 4
 LEFT = port.F    # @left_port  (left drive motor, set from Robot setup)
 RIGHT = port.E   # @right_port (right drive motor)
 ATT = [port.C, port.D]   # @att_ports (attachment 1, attachment 2)
@@ -28,12 +28,14 @@ LEFT_SIGN = 1    # @left_sign
 RIGHT_SIGN = 1   # @right_sign
 ATT_SIGN = [1, 1]   # @att_signs
 HARD_MAX_DPS = 1100
+HARD_DRIVE_DPS = 825   # wheels never exceed 75 % of 1100 deg/s
 NO_MOTOR = -999999
 
 cfg = {'max_dps': 440, 'watchdog_ms': 500, 'telemetry_ms': 50}
 st = {'last': time.ticks_ms(), 'lv': 0, 'rv': 0, 'mode': 0, 'seq': 0,
       'acc': 800, 'epoch': 0, 'fault': False, 'reset': None,
-      'yaw_prev': None, 'turns': 0, 'tel_now': False, 'err_at': None}
+      'yaw_prev': None, 'turns': 0, 'tel_now': False, 'err_at': None,
+      'goto': None}   # goto: [seq, attachment, logical target, deadline ms] (P command)
 inbox = []
 att_v = [0, 0]
 att_pending = [False, False]
@@ -103,6 +105,8 @@ def clamp(v, lo, hi):
 
 
 def stop_attachment(i):
+    if st['goto'] is not None and st['goto'][1] == i:
+        st['goto'] = None
     try:
         motor.stop(ATT[i], stop=motor.HOLD)
         att_v[i] = 0
@@ -196,7 +200,7 @@ def apply_drive(lv, rv, acc):
 async def handle(line, received=None, epoch=None):
     p = line.split()
     c = p[0]
-    sizes = {'D': 5, 'S': 2, 'H': 2, 'G': 2, 'Z': 3, 'M': 4, 'Y': 2, 'C': 5}
+    sizes = {'D': 5, 'S': 2, 'H': 2, 'G': 2, 'Z': 3, 'M': 4, 'Y': 2, 'C': 5, 'P': 5}
     if c not in sizes:
         send('E unknown %s' % c)
         return
@@ -204,7 +208,7 @@ async def handle(line, received=None, epoch=None):
         raise ValueError('invalid command length')
     values = [int(value) for value in p[1:]]
     seq = values[0]
-    if c == 'M' and values[1] not in (0, 1):
+    if c in ('M', 'P') and values[1] not in (0, 1):
         raise ValueError('invalid attachment index')
     if c == 'Y' and len(values) == 2 and values[1] not in (0, 1):
         raise ValueError('invalid attachment index')
@@ -213,7 +217,7 @@ async def handle(line, received=None, epoch=None):
     if c != 'S' and time.ticks_diff(now, received) > cfg['watchdog_ms']:
         send('E stale')
         return
-    if c in ('D', 'M') and (st['reset'] is not None or st['fault'] or
+    if c in ('D', 'M', 'P') and (st['reset'] is not None or st['fault'] or
                             (epoch is not None and epoch != st['epoch'])):
         send('E motion blocked')
         return
@@ -239,6 +243,8 @@ async def handle(line, received=None, epoch=None):
     elif c == 'M':
         i = values[1]
         v = clamp(values[2], -HARD_MAX_DPS, HARD_MAX_DPS)
+        if st['goto'] is not None and st['goto'][1] == i:
+            st['goto'] = None   # manual control replaces an alignment
         if v == 0:
             was_moving = att_v[i] != 0
             if not stop_attachment(i):
@@ -252,6 +258,20 @@ async def handle(line, received=None, epoch=None):
             att_v[i] = v
             att_pending[i] = False
             st['tel_now'] = True
+    elif c == 'P':
+        # Unified attachment motor: run attachment i to a logical position.
+        i, target = values[1], values[2]
+        v = clamp(abs(values[3]), 1, HARD_MAX_DPS)
+        here = att_pos(i)
+        if here == NO_MOTOR:
+            send('E no attachment %d' % (i + 1))
+            return
+        att_pending[i] = True
+        motor.run_to_relative_position(ATT[i], target * ATT_SIGN[i], v)
+        att_v[i] = v
+        att_pending[i] = False
+        st['goto'] = [seq, i, target, time.ticks_add(now, abs(target - here) * 2000 // v + 2000)]
+        st['tel_now'] = True
     elif c == 'Y':
         ok = True
         for i in ([values[1]] if len(values) == 2 else (0, 1)):
@@ -270,7 +290,7 @@ async def handle(line, received=None, epoch=None):
         telemetry()
         send('A %d Y' % seq)
     elif c == 'C':
-        maximum = clamp(values[1], 0, HARD_MAX_DPS)
+        maximum = clamp(values[1], 0, HARD_DRIVE_DPS)
         if abs(st['lv']) > maximum or abs(st['rv']) > maximum:
             apply_drive(clamp(st['lv'], -maximum, maximum), clamp(st['rv'], -maximum, maximum), st['acc'])
         cfg['max_dps'] = maximum
@@ -312,6 +332,17 @@ async def main():
                         # Every rejected command is reported, and fails closed.
                         stop_motors()
                         send('E bad %s' % e)
+                goto = st['goto']
+                if goto is not None:
+                    if abs(att_pos(goto[1]) - goto[2]) <= 2:
+                        if not stop_attachment(goto[1]):
+                            raise OSError('attachment stop failed')
+                        send('A %d P' % goto[0])
+                        st['tel_now'] = True
+                    elif time.ticks_diff(now, goto[3]) >= 0:
+                        stop_attachment(goto[1])
+                        send('E align timeout')
+                        st['tel_now'] = True
                 reset = st['reset']
                 if reset is not None and time.ticks_diff(now, reset[1]) >= 0:
                     if reset[3] == 0:

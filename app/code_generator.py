@@ -116,6 +116,9 @@ def get_yaw():
 
 
 def tank(left, right):
+    # Never command a wheel faster than the drive speed cap.
+    cap = MAX_DEG * MAX_DRIVE_PCT / 100
+    left, right = clamp(left, -cap, cap), clamp(right, -cap, cap)
     motor_pair.move_tank(motor_pair.PAIR_1, int(left * LEFT_SIGN), int(right * RIGHT_SIGN),
                          acceleration=ACCEL)
 
@@ -213,7 +216,7 @@ async def drive(cm, speed, heading, slow=False):
 async def turn(heading, sweep, speed):
     # Spin to an absolute heading. sweep is the recorded turn (degrees,
     # clockwise positive); it keeps the direction of turns past 180 degrees.
-    peak = MAX_DEG * clamp(abs(speed), 0, 100) / 100
+    peak = MAX_DEG * clamp(abs(speed), 0, MAX_DRIVE_PCT) / 100
     if peak <= 0:
         return True
     floor = min(MIN_TURN_DPS, peak)
@@ -300,6 +303,29 @@ async def attachment(p, sign, position, speed):
             await runloop.sleep_ms(LOOP_MS)
     finally:
         motor.stop(p, stop=motor.HOLD)
+
+
+async def attachments_together(position, speed):
+    # Unified attachment motor: both attachments run at the same time to the
+    # same position (degrees from the route-start zero). False = stuck.
+    velocity = max(1, int(ATT_MAX_DEG * clamp(abs(speed), 0, 100) / 100))
+    moves = [(ATTACHMENT_1, int(round(position * ATT1_SIGN))),
+             (ATTACHMENT_2, int(round(position * ATT2_SIGN)))]
+    far = max(abs(target - motor.relative_position(p)) for p, target in moves)
+    watch = Watch("attachments", deadline_ms(far, velocity))
+    for p, target in moves:
+        motor.run_to_relative_position(p, target, velocity)
+    try:
+        while True:
+            errors = [abs(target - motor.relative_position(p)) for p, target in moves]
+            if max(errors) <= ATT_TOLERANCE:
+                return True
+            if not watch.ok(-sum(errors)):
+                return False
+            await runloop.sleep_ms(LOOP_MS)
+    finally:
+        for p, _ in moves:
+            motor.stop(p, stop=motor.HOLD)
 '''
 
 _STARTUP = '''
@@ -342,7 +368,8 @@ _RESERVED = {"port", "motion_sensor", "motor", "motor_pair", "runloop", "time", 
              "STEER_GAIN", "TURN_GAIN", "MIN_DRIVE_DPS", "MIN_TURN_DPS", "TURN_TOLERANCE",
              "ATT_TOLERANCE", "SLOW_START", "SLOW_FACTOR", "STALL_MS", "SETTLE_LIMIT_MS", "LOOP_MS", "halt", "clamp", "wrap180",
              "get_yaw", "tank", "stop_wheels", "stop_all", "Watch", "deadline_ms", "reset_gyro",
-             "wheel_travel", "drive", "turn", "arc", "attachment", "attachment_startup", "main"}
+             "wheel_travel", "drive", "turn", "arc", "attachment", "attachments_together",
+             "attachment_startup", "main"}
 
 
 def _allocate(preferred: str, occupied: set) -> str:
@@ -416,9 +443,13 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
         body.append("await reset_gyro()")
     att_constants = {ports["attachment_1"]: ("ATTACHMENT_1", "ATT1_SIGN"),
                      ports["attachment_2"]: ("ATTACHMENT_2", "ATT2_SIGN")}
-    att_ports = sorted({m.port for m in route.movements if m.type in ATTACH})
+    att_ports = {m.port for m in route.movements if m.type == "attachment"}
     if any(p not in att_constants for p in att_ports):
         raise ValueError("Route attachment ports must match the configured attachment ports")
+    unified = any(m.type == "attachment_both" for m in route.movements)
+    if unified:   # unified attachment motor moves always drive both attachments
+        att_ports |= {ports["attachment_1"], ports["attachment_2"]}
+    att_ports = sorted(att_ports)
     startup = _startup_settings(settings)
     use_startup = False
     if startup is None:
@@ -462,8 +493,10 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
             comment = f"  # #{index} {_comment(m.label)}"
             if m.type in ARCS + PIVOTS:
                 comment += f", {fmt(start)} -> {fmt(end)} deg"
-            if m.type in ATTACH:
+            if m.type == "attachment":
                 comment += f" {_comment(m.port)}"
+            elif m.type == "attachment_both":
+                comment += f" {ports['attachment_1']}+{ports['attachment_2']}"
             if m.type in STRAIGHT:
                 comment += f", {fmt(distance)} cm"
                 if m.source == "recorded" and (delta := m.encoder.get("left_delta")) is not None:
@@ -498,6 +531,10 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
             command = (f"await arc({fmt(distance)}, {fmt(right_cm)}, {fmt(signed_speed)}, "
                        f"{fmt(target)}, {fmt(round(sweep, 1))})")
             yaw_now = target
+        elif m.type == "attachment_both":
+            position = _number(m.position, f"#{index} attachment position")
+            command = (f"if not await attachments_together({fmt(position)}, {fmt(speed)}):\n"
+                       f"    raise RuntimeError('Attachment movement #{index} did not reach its position')")
         elif m.type in ATTACH:
             position = _number(m.position, f"#{index} attachment position")
             constant, sign = att_constants[m.port]
@@ -519,6 +556,8 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
         f"# Generated by FLL Drive Recorder on {_dt.datetime.now():%Y-%m-%d %H:%M}",
         f"# Route: {_comment(route.name)} ({len(route.movements)} movements)",
         "# Self-contained SPIKE Prime program: upload it and run it as-is.",
+        *(["# Unified attachment motor: 'Both attachments' moves run attachments 1 and 2 together."]
+          if unified else []),
         "# Distances in cm, speeds in %, headings in degrees (clockwise positive).",
         "# ==========================================================================",
         _robot_block(settings, ports) + _MOTION.rstrip() + (_STARTUP.rstrip() if use_startup else ""),

@@ -323,7 +323,8 @@ def test_recorded_attachment_reversals_replay_in_order(settings):
     source = build_program(route, settings).text
     result = simulate_program(source + "\nprint(motor.relative_position(port.C))", settings)
     assert result["status"] == "finished", result["error"]
-    assert abs(int(result["console"][-1]) - route.movements[-1].position) <= 3
+    sign = -1 if settings.section("attachments")["att1_inverted"] else 1   # raw motor = logical * sign
+    assert abs(int(result["console"][-1]) * sign - route.movements[-1].position) <= 3
 
 
 @pytest.mark.asyncio

@@ -58,7 +58,7 @@ def test_config_cannot_exceed_hard_limit(settings):
     hub.at(0.05, P.cmd_config(1, 5000, 10, 1))
     hub.at(0.2, P.cmd_drive(2, 3000, 3000, 800))
     hub.run(0.4)
-    assert speeds_at(hub, 0.35)[:2] == (1100, 1100)
+    assert speeds_at(hub, 0.35)[:2] == (P.HARD_DRIVE_DPS, P.HARD_DRIVE_DPS) == (825, 825)
 
 
 def test_stop_and_ack(settings):
@@ -90,6 +90,7 @@ def test_unknown_command_reports_error(settings):
 def test_protocol_constants_match_receiver():
     assert f"PROTO = {P.PROTOCOL_VERSION}" in RECEIVER
     assert f"HARD_MAX_DPS = {P.HARD_MAX_DPS}" in RECEIVER
+    assert f"HARD_DRIVE_DPS = {P.HARD_DRIVE_DPS}" in RECEIVER
     assert "LEFT = port.F" in RECEIVER and "RIGHT = port.E" in RECEIVER
     # only SPIKE App 3 modules are imported
     imports = set(re.findall(r"^(?:import|from) (\w+)", RECEIVER, re.M))
@@ -130,7 +131,7 @@ def test_drive_stop_does_not_stop_attachment(settings):
     hub.at(0.15, P.cmd_drive(2, 300, 300, 800))
     hub.at(0.3, P.cmd_drive(3, 0, 0, 800))       # keys released for driving only
     hub.run(0.4)
-    assert hub.physics.attach[2]["vel"] == 300
+    assert hub.physics.attach[2]["vel"] == -300   # attachments run inverted by default
 
 
 def test_old_telemetry_format_still_parses():

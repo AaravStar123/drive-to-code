@@ -340,6 +340,10 @@ def make_app(controller: Controller | None = None) -> web.Application:
                 if "slot" in body and body["slot"] != ctl.settings.section("hub")["run_slot"]:
                     raise ValueError("The run slot changed; review the destination again")
                 return web.json_response(await ctl.run_on_robot(True))
+            if name == "unified_attachments":
+                if type(body.get("on")) is not bool:
+                    raise ValueError("on must be true or false")
+                return web.json_response(await ctl.set_unified(body["on"]))
             if name == "zero_attachments":
                 await ctl.zero_attachments()
                 return web.json_response({"ok": True})

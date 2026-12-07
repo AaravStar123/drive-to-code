@@ -213,6 +213,7 @@ class _OpenAtt:
     signed_command: float | None = None
     port: str = ""
     uncertain_boundary: bool = False
+    unified: bool = False
 
 
 class Recorder:
@@ -331,8 +332,12 @@ class Recorder:
 
     # ---- attachments -------------------------------------------------------
     def on_attachment(self, index: int, moving: bool, speed: float, now: float,
-                      *, signed_command: float | None = None, boundary: Sample | None = None):
-        """Called when an attachment key is pressed (moving=True) or released."""
+                      *, signed_command: float | None = None, boundary: Sample | None = None,
+                      unified: bool = False):
+        """Called when an attachment key is pressed (moving=True) or released.
+
+        unified=True (unified attachment motor): index 0 is tracked and the
+        movement drives both attachments to attachment 1's position."""
         if not self.active or self._last_sample is None:
             return
         if index not in (0, 1):
@@ -360,7 +365,7 @@ class Recorder:
                 index, speed, self._last_sample, last_pos=self._last_sample.att[index],
                 order=self._new_order(), signed_command=signed_command,
                 port=self.settings.section("attachments")[f"att{index + 1}_port"],
-                uncertain_boundary=uncertain)
+                uncertain_boundary=uncertain, unified=unified)
         elif cur is not None and cur.released_at is None:
             cur.released_at = now
             cur.still = 0
@@ -390,7 +395,8 @@ class Recorder:
             self._complete(cur.order, None)
             return
         port = cur.port
-        m = Movement(type="attachment", port=port, position=end_pos, speed=cur.speed,
+        m = Movement(type="attachment_both" if cur.unified else "attachment", port=port,
+                     position=end_pos, speed=cur.speed,
                      start_heading=round(cur.start.heading, 2), end_heading=round(end.heading, 2),
                      duration_s=round(end.t - cur.start.t, 2),
                      encoder={"att_start": start_pos, "att_end": end_pos, "att_delta": end_pos - start_pos},
@@ -399,6 +405,24 @@ class Recorder:
                       pose_valid=cur.start.pose_valid and end.pose_valid,
                       notes=BOUNDARY_NOTE if cur.uncertain_boundary else "")
         self._complete(cur.order, m)
+
+    def on_alignment(self, start: Sample, end: Sample, speed: float):
+        """Unified attachment motor turned on: attachment 2 was run to attachment 1's
+        position. Record it as one movement to that position, so replay lines
+        both attachments up at the same point in the route."""
+        if not self.active:
+            return
+        target, before, after = end.att[0], start.att[1], end.att[1]
+        if NO_MOTOR in (target, before, after):
+            return
+        m = Movement(type="attachment_both", port=self.settings.section("attachments")["att1_port"],
+                     position=target, speed=speed,
+                     start_heading=round(start.heading, 2), end_heading=round(end.heading, 2),
+                     duration_s=round(max(0.0, end.t - start.t), 2),
+                     encoder={"att_start": before, "att_end": after, "att_delta": after - before},
+                     start_xy=[round(start.x, 2), round(start.y, 2)], end_xy=[round(end.x, 2), round(end.y, 2)],
+                     pose_valid=start.pose_valid and end.pose_valid, notes=ALIGN_NOTE)
+        self._complete(self._new_order(), m)
 
     # ---- inputs ----------------------------------------------------------
     def on_command(self, kind: str, speed: float, now: float,
@@ -503,6 +527,7 @@ class Recorder:
         self._complete(cur.order, m)
 
 
+ALIGN_NOTE = "Unified attachment motor on: attachment 2 lined up with attachment 1"
 BOUNDARY_NOTE = "Command boundary used preceding telemetry; unsampled motion may belong to an adjacent movement"
 
 
@@ -558,9 +583,9 @@ def build_movement(kind, speed, start: Sample, end: Sample, samples, settings) -
 def _can_merge(a: Movement, b: Movement) -> bool:
     if a.type != b.type or a.speed != b.speed or a.source != "recorded" or b.source != "recorded":
         return False
-    if a.type == "attachment":
+    if a.type in ("attachment", "attachment_both"):
         required = {"att_start", "att_end", "att_delta"}
-        return (required <= a.encoder.keys() and required <= b.encoder.keys() and
+        return (ALIGN_NOTE not in (a.notes, b.notes) and required <= a.encoder.keys() and required <= b.encoder.keys() and
                 a.port == b.port and a.encoder["att_end"] == b.encoder["att_start"] and
                 a.encoder["att_delta"] * b.encoder["att_delta"] > 0)
     required = {f"{side}_{suffix}" for side in ("left", "right") for suffix in ("start", "end", "delta")}
@@ -574,8 +599,8 @@ def _can_merge(a: Movement, b: Movement) -> bool:
 
 
 def _merge(a: Movement, b: Movement, settings) -> Movement:
-    if a.type == "attachment":
-        return Movement(type="attachment", port=a.port, position=b.position, speed=a.speed,
+    if a.type in ("attachment", "attachment_both"):
+        return Movement(type=a.type, port=a.port, position=b.position, speed=a.speed,
                         start_heading=a.start_heading, end_heading=b.end_heading,
                         duration_s=round(a.duration_s + b.duration_s, 2),
                         encoder={"att_start": a.encoder["att_start"], "att_end": b.encoder["att_end"],

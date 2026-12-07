@@ -72,13 +72,20 @@ def keys_to_command(keys: set, speed_pct: float, settings: Settings):
 
 
 def keys_to_attachments(keys: set, settings: Settings) -> list:
-    """deg/s for attachment 1 and 2. Q/E = attachment 1, Z/X = attachment 2."""
+    """deg/s for attachment 1 and 2. Q/E = attachment 1, Z/X = attachment 2.
+
+    Unified attachment motor: either pair drives both attachments with the
+    same speed and direction (opposite keys cancel)."""
     att = settings.section("attachments")
     dps = int(att["att_max_deg"] * att["speed"] / 100)
     out = [0, 0]
     for k, (i, d) in ATT_KEYS.items():
         if k in keys:
             out[i] += d * dps
+    if att.get("unified"):
+        total = out[0] + out[1]
+        both = dps if total > 0 else -dps if total < 0 else 0
+        return [both, both]
     return out
 
 
@@ -108,6 +115,8 @@ class Controller:
         self.busy = ""                     # e.g. "running program on hub"
         self.last_cmd = ("idle", 0, 0, 0.0)
         self.last_att = [0, 0]
+        self.aligning = False              # unified attachment motor is lining the attachments up
+        self._unified_task = None
         self.last_kind_speed = ("idle", 0.0)
         self._recorded_command = ("idle", 0.0, 0, 0)
         self._last_sample = None
@@ -285,6 +294,8 @@ class Controller:
             self._continuity = False
             if self._tick_task is None or self._tick_task.done():
                 self._tick_task = asyncio.create_task(self._tick_loop())
+            if self.settings.section("attachments")["unified"]:
+                self._unified_task = asyncio.create_task(self._restore_unified())
             self.event("SIMULATION MODE: no real robot is connected." if mode == "sim"
                        else "Connected to the real robot. Test with the wheels lifted first!",
                        "warn")
@@ -452,7 +463,7 @@ class Controller:
         return keys_to_command(self.keys, self.speed, self.settings)
 
     def current_attachments(self) -> list:
-        if not self.controls_enabled or self.estop:
+        if not self.controls_enabled or self.estop or self.aligning:
             return [0, 0]
         return keys_to_attachments(self.keys, self.settings)
 
@@ -467,6 +478,104 @@ class Controller:
         self.settings.section("attachments")["speed"] = int(max(lo, min(hi, round(float(value)))))
         self._schedule_drive()
         self.publish_status()
+
+    # ------------------------------------------------- unified attachment motor
+    async def set_unified(self, on: bool, *, persist: bool = True):
+        """Unified attachment motor: one set of keys drives both attachments.
+
+        Turning it on stops both attachments, runs attachment 2 to attachment 1's
+        current (logical) position and only then accepts input again."""
+        if type(on) is not bool:
+            raise ValueError("unified must be true or false")
+        if self.aligning:
+            raise ValueError("The attachments are still lining up")
+        att = self.settings.section("attachments")
+        robot = self.robot
+        connected = robot is not None and self.status != "disconnected"
+        if not on:
+            if connected and att["unified"]:
+                # Stop in unified mode first, so a held key ends as one movement.
+                self.aligning = True
+                try:
+                    await self._apply_drive()
+                finally:
+                    self.aligning = False
+            self._store_unified(False, persist)
+            self.event("Unified attachment motor off: Q/E and Z/X control the attachments separately.")
+            self.publish_status()
+            return {"unified": False}
+        if not self.controls_enabled:
+            raise ValueError("Connect (robot or simulator) and clear any stop before turning on the "
+                             "unified attachment motor: it lines both attachments up first.")
+        generation = self._run_generation
+        self.aligning = True
+        self.publish_status()
+        try:
+            await self._apply_drive()          # stops both attachments (and records the release)
+            before = await self._request_snapshot(robot)
+            self._check_alignment(robot, generation)
+            ports = (att["att1_port"], att["att2_port"])
+            missing = [f"attachment {i + 1} (port {ports[i]})" for i in (0, 1) if before.att[i] == NO_MOTOR]
+            if missing:
+                raise ValueError("Unified attachment motor needs both attachment motors. No motor found on "
+                                 + " or ".join(missing) + ". Plug it in, or keep controlling them separately.")
+            target = before.att[0]
+            after = before
+            if abs(before.att[1] - target) > 2:
+                dps = max(1, int(att["att_max_deg"] * att["speed"] / 100))
+                timeout = abs(before.att[1] - target) * 2 / dps + 3.0
+                if not await robot.align_attachment(1, target, dps, timeout):
+                    raise HubError("Attachment 2 did not reach attachment 1's position; "
+                                   "unified attachment motor stays off.")
+                self._check_alignment(robot, generation)
+                after = await self._request_snapshot(robot)
+                self._check_alignment(robot, generation)
+                if after.att[1] == NO_MOTOR or abs(after.att[1] - target) > 3:
+                    raise HubError("Attachment 2 did not stay at attachment 1's position; "
+                                   "unified attachment motor stays off.")
+                if self.recording:
+                    self.recorder.on_alignment(before, after, att["speed"])
+            if self.recording:
+                self.route.meta["unified_attachments"] = True
+            self._store_unified(True, persist)
+            self.event(f"Unified attachment motor on: both attachments at {target}°. "
+                       "Q/E and Z/X now move both together.")
+            return {"unified": True, "position": target}
+        finally:
+            self.aligning = False
+            self._publish_recorder_changes(-1)
+            self.publish_status()
+
+    def _check_alignment(self, robot, generation):
+        if (self.robot is not robot or generation != self._run_generation or self.estop or
+                self.status != "connected"):
+            raise ValueError("Lining up the attachments was interrupted; unified attachment motor stays off.")
+
+    def _store_unified(self, on: bool, persist: bool):
+        att = self.settings.section("attachments")
+        if att["unified"] == on:
+            return
+        att["unified"] = on
+        if persist:
+            try:
+                self.settings.save()
+            except OSError as exc:
+                self.event(f"Could not save the unified attachment setting: {exc}", "error")
+
+    async def _restore_unified(self):
+        """The saved setting is on: line the attachments up again after connecting."""
+        try:
+            for _ in range(100):             # first telemetry may still be on its way
+                if self.controls_enabled:
+                    break
+                await asyncio.sleep(0.02)
+            await self.set_unified(True, persist=False)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.settings.section("attachments")["unified"] = False
+            self.event(f"Unified attachment motor is off for this connection: {exc}", "warn")
+            self.publish_status()
 
     async def zero_attachments(self, index: int | None = None):
         if index is not None and (type(index) is not int or index not in (0, 1)):
@@ -532,10 +641,15 @@ class Controller:
             if kind != "idle":
                 self.odo.direction = KIND_DIRECTION[kind]
             self.recorder.on_command(kind, pct, now, signature=(left, right))
-        for i in (0, 1):
-            if att[i] != self.last_att[i]:
-                self.recorder.on_attachment(i, att[i] != 0, self.settings.section("attachments")["speed"], now,
-                                            signed_command=att[i])
+        att_speed = self.settings.section("attachments")["speed"]
+        if self.settings.section("attachments")["unified"]:
+            # One movement drives both attachments; attachment 1 measures it.
+            if att[0] != self.last_att[0]:
+                self.recorder.on_attachment(0, att[0] != 0, att_speed, now, signed_command=att[0], unified=True)
+        else:
+            for i in (0, 1):
+                if att[i] != self.last_att[i]:
+                    self.recorder.on_attachment(i, att[i] != 0, att_speed, now, signed_command=att[i])
         self._publish_recorder_changes(rev)
         try:
             if force_stop:
@@ -733,6 +847,9 @@ class Controller:
             self.route.meta.update({"recorded": dt.datetime.now().isoformat(timespec="seconds"),
                                     "deg_per_cm": self.settings.cal["DEG_PER_CM"],
                                     "mode": self.mode})
+            if self.settings.section("attachments")["unified"]:
+                # Both attachments were just zeroed together, so replay starts them aligned.
+                self.route.meta["unified_attachments"] = True
             self.event("Gyro reset to 0. Heading 0 = the direction the robot faces now.")
         elif not self._continuity:
             ok = await robot.reset_gyro()
@@ -830,7 +947,7 @@ class Controller:
             att_cfg = self.settings.section("attachments")
             m = Movement(type=kind, distance_cm=10.0 if kind in STRAIGHT or kind in ARCS else 0.0,
                          right_cm=4.0 if kind in ARCS else 0.0,
-                         port=att_cfg["att1_port"] if kind == "attachment" else "",
+                         port=att_cfg["att1_port"] if kind in ("attachment", "attachment_both") else "",
                          target_heading=round(h + (90 if kind == "pivot_right" else -90 if kind == "pivot_left" else 0)),
                          speed=self.speed, start_heading=h, end_heading=h, source="inserted",
                          notes="inserted by hand",
@@ -1005,6 +1122,10 @@ class Controller:
                     if any(key in protected[section] and value != current.get(key)
                            for key, value in proposed.items()):
                         raise ValueError("Disconnect before changing motor assignments")
+            proposed = values.get("attachments")
+            if (isinstance(proposed, dict) and "unified" in proposed and
+                    proposed["unified"] != self.settings.section("attachments")["unified"]):
+                raise ValueError("Use the Unified attachment motor switch: it lines the attachments up first")
         previous = self.settings.to_dict()
         changes = self.settings.validated_update(values)
         new_dpc = self.settings.cal["DEG_PER_CM"]
@@ -1092,7 +1213,8 @@ class Controller:
                 "busy": self.busy, "controls": self.controls_enabled,
                 "arc_ratio": self.settings.section("driving")["arc_inner_ratio"],
                 "attachments": {k: self.settings.section("attachments")[k]
-                                for k in ("att1_name", "att1_port", "att2_name", "att2_port", "speed")},
+                                for k in ("att1_name", "att1_port", "att2_name", "att2_port", "speed", "unified")},
+                "aligning": self.aligning,
                 "can_undo": self.route.can_undo, "can_redo": self.route.can_redo}
 
     def publish_status(self):

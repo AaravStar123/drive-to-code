@@ -40,7 +40,7 @@ def test_attachment_keys(settings):
 
 
 def test_speed_limited_to_max_drive_pct(settings):
-    assert clamp_speed(100, settings) == 40
+    assert clamp_speed(100, settings) == 75
     assert clamp_speed(1, settings) == 5
     settings.cal["MAX_DRIVE_PCT"] = 30
     assert clamp_speed(35, settings) == 30

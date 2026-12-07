@@ -14,7 +14,7 @@ MAX_ROUTE_BYTES = 5 * 1024 * 1024
 STRAIGHT = ("forward", "reverse")
 PIVOTS = ("pivot_left", "pivot_right")
 ARCS = ("arc_fwd_left", "arc_fwd_right", "arc_rev_left", "arc_rev_right")
-ATTACH = ("attachment",)
+ATTACH = ("attachment", "attachment_both")   # attachment_both: unified attachment motor
 TYPES = STRAIGHT + PIVOTS + ARCS + ATTACH
 SOURCES = {"recorded", "inserted", "converted", "edited"}
 ENCODER_KEYS = {f"{side}_{suffix}" for side in ("left", "right", "att")
@@ -25,6 +25,7 @@ TYPE_LABELS = {
     "arc_fwd_left": "Forward-left arc", "arc_fwd_right": "Forward-right arc",
     "arc_rev_left": "Reverse-left arc", "arc_rev_right": "Reverse-right arc",
     "attachment": "Attachment",
+    "attachment_both": "Both attachments",
 }
 
 
@@ -115,7 +116,7 @@ class Movement:
     end_xy: list = field(default_factory=lambda: [0.0, 0.0])
     source: str = "recorded"          # recorded | inserted | converted | edited
     right_cm: float = 0.0             # arcs: right wheel travel (distance_cm = left wheel, port F)
-    port: str = ""                    # attachments: hub port letter
+    port: str = ""                    # attachments: hub port letter (attachment_both: attachment 1's)
     position: int = 0                 # attachments: target degrees from the reset at route start
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     distance_source: str | None = None  # encoder | manual, independent of notes/speed edits

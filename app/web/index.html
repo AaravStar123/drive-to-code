@@ -82,9 +82,9 @@
 
     <div class="sliders">
       <label class="speed">
-        <span class="slider-head"><span>Speed <b id="speedVal">25</b>%</span> <span class="muted small">· keys 1-4</span></span>
-        <input id="speed" type="range" min="5" max="40" step="1" value="25">
-        <span class="muted small">max <span id="speedMax">40</span>% · hold <kbd>Shift</kbd> for precision</span>
+        <span class="slider-head"><span>Speed <b id="speedVal">25</b>%</span> <span class="muted small">· keys 1-4 · ↑ ↓ ±5</span></span>
+        <input id="speed" type="range" min="5" max="75" step="1" value="25">
+        <span class="muted small">max <span id="speedMax">75</span>% · hold <kbd>Shift</kbd> for precision</span>
       </label>
       <label class="speed">
         <span class="slider-head"><span>Arc <b id="arcVal">wide</b></span> <span class="muted small">· W+A / W+D</span></span>
@@ -93,8 +93,13 @@
       </label>
     </div>
 
-    <div class="attach">
+    <div class="attach" id="attachPanel">
       <h2>Attachments</h2>
+      <label class="unified-switch" title="One set of keys drives both attachment motors">
+        <input id="attUnified" type="checkbox" role="switch">
+        <span><b>Unified attachment motor</b> <kbd id="attUnifiedKey">U</kbd>
+          <small id="attUnifiedHint" class="muted">Off: Q/E and Z/X move each attachment separately.</small></span>
+      </label>
       <div class="att-row" data-att="0">
         <div class="att-name"><b id="att1Name">Attachment 1</b><small id="att1Port">port C</small></div>
         <div class="key att-key" data-keys="q"><b>Q</b><small>−</small></div>
@@ -195,6 +200,7 @@
           <option value="pivot_right">Pivot right</option><option value="pivot_left">Pivot left</option>
           <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
           <option value="attachment">Attachment</option>
+          <option value="attachment_both">Both attachments</option>
         </select>
         <button id="btnInsert" class="btn">+ Insert</button>
         <button id="btnClearRoute" class="btn btn-danger-outline">Clear</button>
@@ -208,10 +214,11 @@
             <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
             <option value="arc_rev_left">Reverse-left arc</option><option value="arc_rev_right">Reverse-right arc</option>
             <option value="attachment">Attachment</option>
+            <option value="attachment_both">Both attachments (unified)</option>
           </select></label>
           <label class="f-dist"><span id="edDistLabel">Distance (cm)</span><input id="edDist" type="number" step="0.1" min="0"></label>
           <label class="f-arc">Right wheel (cm)<input id="edRight" type="number" step="0.1" min="0"></label>
-          <label class="f-att">Port<select id="edPort"><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option></select></label>
+          <label class="f-att f-port">Port<select id="edPort"><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option></select></label>
           <label class="f-att">Position (°)<input id="edPos" type="number" step="1"></label>
           <label class="f-head"><span id="edHeadLabel">Target heading (°)</span><input id="edHeading" type="number" step="1"></label>
           <label>Speed (%)<input id="edSpeed" type="number" step="1" min="1"></label>

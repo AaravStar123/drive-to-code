@@ -22,9 +22,12 @@ RETIRED_TOP_LEVEL = ("pid_file", "pid")
 RETIRED_CALIBRATION = ("KP_DRIVE", "KI_DRIVE", "KD_DRIVE", "KP_TURN", "KP_SINGLE",
                        "MIN_TURN_DEG", "TURN_TOLERANCE")
 
+# Drive speeds can never exceed this percentage of MAX_DEG.
+SPEED_CAP_PCT = 75
+
 DEFAULTS: dict = {
     "calibration": {
-        "DEG_PER_CM": 18.95, "MAX_DRIVE_PCT": 40, "MAX_DEG": 1100,
+        "DEG_PER_CM": 18.95, "MAX_DRIVE_PCT": 75, "MAX_DEG": 1100,
     },
     "hub": {
         "left_port": "F", "right_port": "E",
@@ -56,7 +59,8 @@ DEFAULTS: dict = {
     "attachments": {
         "att1_name": "Attachment 1", "att1_port": "C",
         "att2_name": "Attachment 2", "att2_port": "D",
-        "att1_inverted": False, "att2_inverted": False,
+        "att1_inverted": True, "att2_inverted": True,
+        "unified": False,   # unified attachment motor: one set of keys drives both
         "speed": 40, "att_max_deg": 1000,
     },
     "startup": {
@@ -78,18 +82,18 @@ DEFAULTS: dict = {
 # Value limits used when saving settings from the UI.
 LIMITS = {
     ("calibration", "DEG_PER_CM"): (1.0, 200.0),
-    ("calibration", "MAX_DRIVE_PCT"): (1, 100),
+    ("calibration", "MAX_DRIVE_PCT"): (1, SPEED_CAP_PCT),   # hard top speed
     ("calibration", "MAX_DEG"): (100, 1100),
     ("hub", "receiver_slot"): (0, 19), ("hub", "run_slot"): (0, 19),
     ("hub", "watchdog_ms"): (150, 2000), ("hub", "telemetry_ms"): (20, 500),
-    ("driving", "default_speed"): (1, 100), ("driving", "accel"): (100, 10000),
+    ("driving", "default_speed"): (1, SPEED_CAP_PCT), ("driving", "accel"): (100, 10000),
     ("driving", "arc_inner_ratio"): (0.0, 0.9),
     ("driving", "turn_factor"): (0.2, 1.0), ("driving", "precision_factor"): (0.1, 1.0),
     ("attachments", "speed"): (5, 100), ("attachments", "att_max_deg"): (100, 1100),
     ("driving", "ui_watchdog_ms"): (150, 2000), ("driving", "link_timeout_ms"): (300, 5000),
     ("codegen", "settle_ms"): (0, 2000),
     ("recording", "heading_snap_deg"): (0, 90), ("recording", "distance_decimals"): (0, 2),
-    ("driving", "min_speed"): (1, 100), ("driving", "send_interval_ms"): (20, 250),
+    ("driving", "min_speed"): (1, SPEED_CAP_PCT), ("driving", "send_interval_ms"): (20, 250),
     ("hub", "battery_interval_ms"): (100, 60000),
     ("recording", "min_distance_cm"): (0, 100), ("recording", "min_turn_deg"): (0, 180),
     ("recording", "settle_ms"): (0, 5000), ("recording", "straight_warn_deg"): (0, 180),
@@ -123,6 +127,26 @@ def _drop_retired(values):
     if isinstance(values.get("calibration"), dict):
         values["calibration"] = {k: v for k, v in values["calibration"].items()
                                  if k not in RETIRED_CALIBRATION}
+    return values
+
+
+_CAPPED_SPEEDS = (("calibration", "MAX_DRIVE_PCT"), ("driving", "default_speed"),
+                  ("driving", "min_speed"))
+
+
+def _cap_legacy_speeds(values):
+    """Older config.json files may hold drive speeds above the 75 % cap.
+
+    Loading such a file lowers them to the cap instead of refusing to start.
+    The UI still rejects new values above the cap.
+    """
+    if not isinstance(values, dict):
+        return values
+    values = copy.deepcopy(values)
+    for section, key in _CAPPED_SPEEDS:
+        part = values.get(section)
+        if isinstance(part, dict) and type(part.get(key)) in (int, float) and part[key] > SPEED_CAP_PCT:
+            part[key] = SPEED_CAP_PCT
     return values
 
 
@@ -256,7 +280,7 @@ class Settings:
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf8"))
-                self.data = _validate(_merge(DEFAULTS, _drop_retired(raw)))
+                self.data = _validate(_merge(DEFAULTS, _cap_legacy_speeds(_drop_retired(raw))))
             except (ValueError, TypeError, KeyError, OSError) as exc:
                 raise SettingsError(self.path, str(exc)) from exc
 

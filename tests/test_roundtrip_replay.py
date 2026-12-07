@@ -120,7 +120,8 @@ def test_recorded_attachment_replays(settings):
     assert kinds == ["forward", "attachment", "attachment"]  # opposite directions are separate actions
     extension, att = route.movements[1:]
     assert extension.position > att.position > 0
-    true_c = hub.physics.raw_position(2)
+    sign = -1 if settings.section("attachments")["att1_inverted"] else 1   # raw motor = logical * sign
+    true_c = hub.physics.raw_position(2) * sign
     assert att.port == "C" and abs(att.position - true_c) <= 2
     program = build_program(route, settings).text
     calls = [node for node in ast.walk(ast.parse(program)) if isinstance(node, ast.Call)
@@ -132,4 +133,4 @@ def test_recorded_attachment_replays(settings):
     assert "await attachment_startup(ATTACHMENT_1, 'zero'" in program
     res = simulate_program(program + "\nprint(motor.relative_position(port.C))\n", settings)
     assert res["status"] == "finished", res["error"]
-    assert abs(int(res["console"][-1]) - att.position) <= 3      # the attachment got there
+    assert abs(int(res["console"][-1]) * sign - att.position) <= 3      # the attachment got there

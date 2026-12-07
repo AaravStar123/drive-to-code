@@ -219,6 +219,11 @@ input[type="checkbox"] { accent-color: var(--yellow); width: 16px; height: 16px;
 .att-name small { color: var(--muted); font-size: 11px; }
 .att-key { height: 44px; border-radius: 11px; }
 .att-key b { font-size: 16px; }
+.unified-switch { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; margin: 2px 0 8px; cursor: pointer; }
+.unified-switch input { margin-top: 2px; }
+.unified-switch small { display: block; }
+#attachPanel.unified .att-row { outline: 1px dashed var(--cyan); outline-offset: 2px; border-radius: 8px; }
+.att-row.moving .att-pos { text-decoration: underline; }
 .att-pos { font-family: var(--mono); text-align: center; color: var(--cyan); font-size: 13px; font-weight: 700; }
 .help summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .help table { font-size: 12px; border-spacing: 0 4px; margin-top: 6px; }

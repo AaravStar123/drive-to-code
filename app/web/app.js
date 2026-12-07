@@ -5,7 +5,7 @@
 
 const $ = (id) => document.getElementById(id);
 const state = {
-  status: { mode: "none", status: "disconnected", controls: false, estop: false, recording: false, speed: 25, max_speed: 40 },
+  status: { mode: "none", status: "disconnected", controls: false, estop: false, recording: false, speed: 25, max_speed: 75 },
   route: { movements: [], summary: {}, code: "", warnings: [] },
   tel: null, trail: [], selected: -1, tab: "route", fullProgram: "",
   preview: null, settings: null, routeGeneration: 0, fullReady: false,
@@ -87,7 +87,9 @@ const controls = Controls.createBrowser({
     if (action === "stop") stop();
     else if (action === "estop") estop();
     else if (action === "clear_estop") clearEstop();
-    else if (/^speed(10|20|30|40)$/.test(action)) setSpeed(Math.min(+action.slice(5), state.status.max_speed));
+    else if (/^speed(25|40|60|75)$/.test(action)) setSpeed(clampSpeed(+action.slice(5)));
+    else if (action === "unified_toggle") setUnified(!state.status.attachments?.unified);
+    else if (action === "speed_up" || action === "speed_down") stepSpeed(action === "speed_up" ? 1 : -1);
     else if (action === "refresh_diagnostics") window.robotDiagnostics?.refresh();
     else if (action === "zero_attachment_1" || action === "zero_attachment_2") window.robotDiagnostics?.zero(action === "zero_attachment_1" ? 0 : 1);
     else {
@@ -96,7 +98,7 @@ const controls = Controls.createBrowser({
     }
   },
   onRelease(reason) { for (const message of releaseMessages(reason)) send(message); renderPad(); },
-  onProfileChange() { renderControlLabels(); if (state.status.estop) renderStatus(); },
+  onProfileChange() { renderControlLabels(); renderUnified(); if (state.status.estop) renderStatus(); },
 });
 window.driveControls = controls;
 // Releases caused by the server's own state change (for example "preparing recording")
@@ -162,7 +164,8 @@ function renderControlLabels() {
   $("btnEstop").querySelector("small").textContent = `${controls.label("estop")} · emergency`;
   $("btnClearEstop").textContent = `Clear E-stop (${controls.label("clear_estop")})`;
   const speedHints = $("speed").closest("label").querySelectorAll(".muted.small");
-  speedHints[0].textContent = `· ${[10, 20, 30, 40].map((n) => controls.label(`speed${n}`, false)).join(" / ")}`;
+  const stepKeys = ["speed_up", "speed_down"].filter((a) => controls.profile.bindings[a].length).map((a) => controls.label(a, false)).join(" ");
+  speedHints[0].textContent = `· ${[25, 40, 60, 75].map((n) => controls.label(`speed${n}`, false)).join(" / ")}${stepKeys ? ` · ${stepKeys} ±5` : ""}`;
   const precisionHint = speedHints[1].querySelector("kbd"); if (precisionHint) precisionHint.textContent = controls.label("precision");
   $("arcRatio").closest("label").querySelector(".muted.small").textContent = `· ${controls.label("drive_forward", false)} + ${controls.label("turn_left", false)} / ${controls.label("turn_right", false)}`;
   const table = document.querySelector(".help table"); table.replaceChildren();
@@ -192,6 +195,19 @@ new MutationObserver((records) => {
     node.querySelectorAll("dialog").forEach(addPersistentStop);
   }
 }).observe(document.body, { subtree: true, childList: true });
+const SPEED_STEP = 5;
+function clampSpeed(v) {
+  const lo = +state.status.min_speed || 5, hi = +state.status.max_speed || 75;
+  return Math.max(lo, Math.min(hi, Math.round(v)));
+}
+// Arrow keys (speed_up / speed_down) move the drive speed in 5 % steps.
+function stepSpeed(direction) {
+  const current = +$("speed").value || +state.status.speed || 0;
+  const target = direction > 0 ? Math.floor(current / SPEED_STEP) * SPEED_STEP + SPEED_STEP
+    : Math.ceil(current / SPEED_STEP) * SPEED_STEP - SPEED_STEP;
+  const next = clampSpeed(target);
+  if (next !== current) setSpeed(next);
+}
 function setSpeed(v) { $("speed").value = v; $("speedVal").textContent = v; send({ type: "speed", value: +v }); }
 $("speed").oninput = (e) => setSpeed(e.target.value);
 const arcLabel = (r) => r < 0.15 ? "tight" : r < 0.45 ? "medium" : "wide";
@@ -204,6 +220,30 @@ function saveDrivePrefs() {
   const values = { arc_ratio: +$("arcRatio").value, attachment_speed: +$("attSpeed").value };
   prefsSave = prefsSave.catch(() => {}).then(() => api("save_drive_prefs", values));
   return prefsSave.catch((error) => toast(`Could not save drive preferences: ${error.message}`, true));
+}
+// Unified attachment motor: one set of keys drives both attachments. Turning it
+// on lines attachment 2 up with attachment 1 first (the server refuses without both motors).
+var unifiedRequest = null;   // var: render functions may run before this line
+function setUnified(on) {
+  if (unifiedRequest) return unifiedRequest;
+  $("attUnified").disabled = true;
+  unifiedRequest = api("unified_attachments", { on })
+    .then((result) => toast(result.unified ? `Unified attachment motor on: both attachments at ${result.position ?? 0}°.` : "Unified attachment motor off."))
+    .catch((error) => { $("attUnified").checked = !!state.status.attachments?.unified; toast(error.message, true); })
+    .finally(() => { unifiedRequest = null; renderUnified(); });
+  return unifiedRequest;
+}
+$("attUnified").onchange = (e) => setUnified(e.target.checked);
+function renderUnified() {
+  const s = state.status, on = !!s.attachments?.unified, aligning = !!s.aligning;
+  if (!unifiedRequest) { $("attUnified").checked = on; $("attUnified").disabled = aligning; }
+  $("attachPanel").classList.toggle("unified", on);
+  const keys = (a, b) => `${controls.label(a, false)}/${controls.label(b, false)}`;
+  $("attUnifiedHint").textContent = aligning ? "Lining attachment 2 up with attachment 1…"
+    : on ? `On: ${keys("attachment_1_reverse", "attachment_1_forward")} and ${keys("attachment_2_reverse", "attachment_2_forward")} both move both attachments together.`
+    : `Off: ${keys("attachment_1_reverse", "attachment_1_forward")} and ${keys("attachment_2_reverse", "attachment_2_forward")} move each attachment separately.`;
+  const key = controls.profile.bindings.unified_toggle.length ? controls.label("unified_toggle", false) : "";
+  $("attUnifiedKey").textContent = key; $("attUnifiedKey").hidden = !key;
 }
 $("btnZeroAtt").onclick = async () => { try { await api("zero_attachments", {}); toast("Attachment positions are now 0."); } catch (e) { toast(e.message, true); } };
 $("btnRecord").onclick = toggleRecord;
@@ -247,6 +287,7 @@ function renderStatus() {
     $("att2Name").textContent = a.att2_name; $("att2Port").textContent = `port ${a.att2_port}`;
     if (document.activeElement !== $("attSpeed")) { $("attSpeed").value = a.speed; $("attSpeedVal").textContent = a.speed; }
   }
+  renderUnified();
   const sp = $("speed"); sp.max = s.max_speed; sp.min = s.min_speed || 5;
   if (document.activeElement !== sp) { sp.value = s.speed; $("speedVal").textContent = s.speed; }
   $("speedMax").textContent = s.max_speed;
@@ -286,12 +327,13 @@ function onTelemetry(t) {
     $("att1Pos").textContent = t.att[0] === NO ? "no motor" : `${t.att[0]}°`;
     $("att2Pos").textContent = t.att[1] === NO ? "no motor" : `${t.att[1]}°`;
   }
+  if (Array.isArray(t.att_moving)) document.querySelectorAll(".att-row[data-att]").forEach((row) => row.classList.toggle("moving", !!t.att_moving[+row.dataset.att]));
   if (t.battery != null) $("battery").textContent = `· battery ${t.battery}%`;
 }
 
 // ------------------------------------------------------------- route
 const ICON = { forward: ["↑", "straight"], reverse: ["↓", "straight"], pivot_left: ["↺", "pivot"], pivot_right: ["↻", "pivot"],
-  arc_fwd_left: ["↖", "arc"], arc_fwd_right: ["↗", "arc"], arc_rev_left: ["↙", "arc"], arc_rev_right: ["↘", "arc"], attachment: ["⚙", "att"] };
+  arc_fwd_left: ["↖", "arc"], arc_fwd_right: ["↗", "arc"], arc_rev_left: ["↙", "arc"], arc_rev_right: ["↘", "arc"], attachment: ["⚙", "att"], attachment_both: ["⚙⚙", "att"] };
 const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toString();
 const norm = (h) => { let a = ((h % 360) + 360) % 360; if (a > 180) a -= 360; return a; };
 
@@ -321,6 +363,7 @@ function renderRoute() {
     if (cls === "straight") detail = `${fmt(m.distance_cm)} cm @ ${fmt(norm(m.target_heading), 0)}°${m.slow ? " · slow" : ""}`;
     else if (cls === "pivot") detail = `to ${fmt(norm(m.target_heading), 0)}° (${m.end_heading - m.start_heading >= 0 ? "+" : ""}${fmt(m.end_heading - m.start_heading, 0)}°)`;
     else if (cls === "arc") detail = `L ${fmt(m.distance_cm)} / R ${fmt(m.right_cm)} cm → ${fmt(norm(m.target_heading), 0)}°`;
+    else if (m.type === "attachment_both") detail = `both attachments → ${m.position}°`;
     else detail = `port ${m.port} → ${m.position}°`;
     const num = document.createElement("span"), icon = document.createElement("span"), main = document.createElement("span"), speed = document.createElement("span"), small = document.createElement("small");
     num.className = "num"; num.textContent = `#${i + 1}`; icon.className = `ico ${cls}`; icon.textContent = ico;
@@ -376,7 +419,7 @@ function renderEditor() {
   $("edSlow").checked = !!m.slow;
   $("edNotes").value = m.notes || "";
   const e = m.encoder || {};
-  $("edRecorded").textContent = (m.type === "attachment"
+  $("edRecorded").textContent = (String(m.type).startsWith("attachment")
       ? `recorded: ${e.att_start ?? "?"}° → ${e.att_end ?? "?"}°, ${fmt(m.duration_s, 2)} s`
       : `recorded: heading ${fmt(m.start_heading)}° → ${fmt(m.end_heading)}°, ${fmt(m.duration_s, 2)} s` +
         (e.left_delta != null ? `\nleft port ${drivePort("left")} ${e.left_start} → ${e.left_end} (Δ ${e.left_delta}) · right port ${drivePort("right")} Δ ${e.right_delta}` : ""));
@@ -392,10 +435,11 @@ function drivePort(side) {
   return typeof port === "string" && /^[A-F]$/.test(port) ? port : side === "left" ? "F" : "E";
 }
 function showEditorFields(type) {
-  const arc = type.startsWith("arc"), att = type === "attachment", pivot = type.startsWith("pivot"), straight = type === "forward" || type === "reverse";
+  const arc = type.startsWith("arc"), att = type.startsWith("attachment"), pivot = type.startsWith("pivot"), straight = type === "forward" || type === "reverse";
   document.querySelectorAll("#editor .f-dist").forEach((el) => el.classList.toggle("hidden", !(straight || arc)));
   document.querySelectorAll("#editor .f-arc").forEach((el) => el.classList.toggle("hidden", !arc));
   document.querySelectorAll("#editor .f-att").forEach((el) => el.classList.toggle("hidden", !att));
+  document.querySelectorAll("#editor .f-port").forEach((el) => el.classList.toggle("hidden", type !== "attachment"));
   document.querySelectorAll("#editor .f-head").forEach((el) => el.classList.toggle("hidden", att));
   document.querySelectorAll("#editor .f-slow").forEach((el) => el.classList.toggle("hidden", !straight));
   $("edDistLabel").textContent = arc ? "Left wheel (cm)" : "Distance (cm)";
@@ -408,6 +452,7 @@ $("edApply").onclick = () => {
   if (routeLoading || !state.route.movements[i] || state.route.movements[i].id !== editorIdentity) { toast("Select a movement before applying edits.", true); return; }
   const changes = { type, speed: +$("edSpeed").value, notes: $("edNotes").value };
   if (type === "attachment") Object.assign(changes, { port: $("edPort").value, position: +$("edPos").value });
+  else if (type === "attachment_both") Object.assign(changes, { port: state.settings?.attachments?.att1_port || $("edPort").value, position: +$("edPos").value });
   else {
     changes.target_heading = +$("edHeading").value;
     if (type === "forward" || type === "reverse") Object.assign(changes, { distance_cm: +$("edDist").value, slow: $("edSlow").checked });
@@ -952,7 +997,7 @@ function drawFrame() {
       if (![m.start_xy, m.end_xy].every((point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite))) return;
       if (typeof m.type !== "string" || (m.type.startsWith("arc") && !Number.isFinite(m.start_heading))) return;
       const [x1, y1] = P(...m.start_xy), [x2, y2] = P(...m.end_xy);
-      if (m.type === "attachment") {
+      if (String(m.type).startsWith("attachment")) {
         ctx.fillStyle = "#35d07f"; ctx.fillRect(x2 - 4, y2 - 4, 8, 8);
         ctx.fillStyle = colors.label; ctx.fillText(`${i + 1}`, x2 + 6, y2 + 12); return;
       }

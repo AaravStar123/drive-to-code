@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   ACTIONS, HOLD_ACTIONS, DEFAULT_PROFILE, STORAGE_KEY, binding, validateProfile,
-  normalizeBinding, conflicts, formatBinding, fromEvent, InputEngine, ProfileStore,
+  normalizeBinding, conflicts, formatBinding, fromEvent, InputEngine, ProfileStore, migrateProfile,
 } = require("../app/web/controls.js");
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -21,16 +21,17 @@ function memoryStore(initial) {
 
 test("action catalog covers canonical server holds, discrete controls, and optional diagnostics", () => {
   assert.deepEqual([...HOLD_ACTIONS], ["drive_forward", "drive_reverse", "turn_left", "turn_right", "precision", "attachment_1_reverse", "attachment_1_forward", "attachment_2_reverse", "attachment_2_forward"]);
-  for (const id of ["speed10", "speed20", "speed30", "speed40", "record_toggle", "stop", "estop", "clear_estop", "undo", "redo", "connect", "disconnect", "settings", "setup", "export", "copy", "preview", "run", "save_route", "open_route", "new_route", "zero_attachments", "insert", "delete", "duplicate", "move_up", "move_down", "convert", "clear_route", "clear_trail", "refresh_diagnostics", "zero_attachment_1", "zero_attachment_2"]) assert.ok(ACTIONS.some((action) => action.id === id), id);
+  for (const id of ["speed_up", "speed_down", "speed25", "speed40", "speed60", "speed75", "record_toggle", "stop", "estop", "clear_estop", "undo", "redo", "connect", "disconnect", "settings", "setup", "export", "copy", "preview", "run", "save_route", "open_route", "new_route", "zero_attachments", "insert", "delete", "duplicate", "move_up", "move_down", "convert", "clear_route", "clear_trail", "refresh_diagnostics", "zero_attachment_1", "zero_attachment_2"]) assert.ok(ACTIONS.some((action) => action.id === id), id);
   assert.equal(ACTIONS.find((action) => action.id === "logs").label, "Show log");
   assert.deepEqual(DEFAULT_PROFILE.bindings.logs, []);
 });
 
 test("physical key codes work independently of keyboard layout and aliases release independently", () => {
-  const r = rig();
-  r.down("KeyW"); r.down("ArrowUp"); assert.deepEqual(r.active(), ["drive_forward"]);
+  const profile = copy(DEFAULT_PROFILE); profile.bindings.drive_forward.push(binding("Numpad8"));
+  const r = rig(profile);
+  r.down("KeyW"); r.down("Numpad8"); assert.deepEqual(r.active(), ["drive_forward"]);
   r.up("KeyW"); assert.deepEqual(r.active(), ["drive_forward"]);
-  r.up("ArrowUp"); assert.deepEqual(r.active(), []);
+  r.up("Numpad8"); assert.deepEqual(r.active(), []);
   assert.deepEqual(r.holds, [["drive_forward"], []], "no redundant wire transitions for shared aliases");
 });
 
@@ -77,7 +78,7 @@ test("extra modifiers do not accidentally trigger plain discrete actions", () =>
 
 for (const [mod, code] of [["meta", "MetaLeft"], ["ctrl", "ControlLeft"], ["alt", "AltRight"]]) {
   test(`unmatched ${mod} shortcuts stay quarantined after modifier-first release or a missing keyup`, () => {
-    for (const [key, action, hold] of [["KeyW", "drive_forward", true], ["KeyZ", "attachment_2_reverse", true], ["KeyR", "record_toggle", false], ["Digit1", "speed10", false]]) {
+    for (const [key, action, hold] of [["KeyW", "drive_forward", true], ["KeyZ", "attachment_2_reverse", true], ["KeyR", "record_toggle", false], ["Digit1", "speed25", false], ["ArrowUp", "speed_up", false]]) {
       const r = rig(), mods = { [`${mod}Key`]: true };
       r.down(code, mods);
       assert.equal(r.down(key, mods), false, "unconfigured shortcuts retain their native default");
@@ -163,7 +164,7 @@ test("keyboard, a straight pointer, and an arc pointer own independent contribut
   r.up("KeyW"); assert.deepEqual(r.active(), ["drive_forward", "turn_left"]);
   r.engine.pointerUp(12); assert.deepEqual(r.active(), ["drive_forward"]);
   r.engine.pointerUp(11); assert.deepEqual(r.active(), []);
-  r.down("ArrowUp"); r.engine.pointerDown(21, ["drive_forward"]); r.engine.pointerUp(21);
+  r.down("KeyW"); r.engine.pointerDown(21, ["drive_forward"]); r.engine.pointerUp(21);
   assert.deepEqual(r.active(), ["drive_forward"]);
 });
 
@@ -212,8 +213,8 @@ test("blocked inputs permit only explicit stop and estop and never later revive 
   assert.deepEqual(r.active(), []); assert.deepEqual(r.presses, []);
   r.down("Escape", {}, { blocked: true }); r.down("Space", {}, { blocked: true });
   assert.deepEqual(r.presses, ["stop", "estop"]);
-  r.down("ArrowRight"); assert.deepEqual(r.active(), ["turn_right"]);
-  r.up("ArrowRight"); r.up("KeyW"); r.down("KeyW"); assert.deepEqual(r.active(), ["drive_forward"]);
+  r.down("KeyD"); assert.deepEqual(r.active(), ["turn_right"]);
+  r.up("KeyD"); r.up("KeyW"); r.down("KeyW"); assert.deepEqual(r.active(), ["drive_forward"]);
 });
 
 test("capture consumes safety keys, clears active driving, and suppresses captured keys", () => {
@@ -413,7 +414,7 @@ test("invalid profile imports and saves preserve storage, labels, and active inp
     assert.throws(() => r.controls.saveProfile(profile));
     profile.name = "Pilot"; assert.throws(() => r.controls.saveProfile(profile), undefined, "invalid replacement must preserve the existing profile");
     assert.equal(storage.getItem(STORAGE_KEY), persisted); assert.equal(r.controls.exportProfile(), exported);
-    assert.equal(r.controls.store.active, "Pilot"); assert.equal(r.controls.label("drive_forward"), "W / ↑");
+    assert.equal(r.controls.store.active, "Pilot"); assert.equal(r.controls.label("drive_forward"), "W");
     assert.deepEqual(r.active(), ["drive_forward", "turn_left"]);
     assert.equal(r.releases.length, releases); assert.equal(r.holds.length, holds);
   }
@@ -458,11 +459,11 @@ test("chorded mouse primary release stops only that owner and cannot rearm until
   assert.deepEqual(r.active(), ["attachment_1_forward", "turn_left"], "mouse mask cannot cancel touch ownership");
   r.dispatchWindow("pointerup", { ...mouse, button: 2, buttons: 0 }); r.dispatch("pointerdown", pad, mouse);
   assert.deepEqual(r.active(), ["attachment_1_forward", "drive_forward", "turn_left"]);
-  r.down("ArrowUp"); r.controls.engine.pointerDown(10, ["drive_forward"]);
+  r.down("KeyW"); r.controls.engine.pointerDown(10, ["drive_forward"]);
   r.dispatchWindow("pointermove", { ...mouse, buttons: 0 });
   assert.equal(r.controls.engine.pointers.has(4), false, "release outside pad also stops the mouse owner");
   assert.deepEqual(r.active(), ["attachment_1_forward", "drive_forward", "turn_left"], "same-action keyboard and touch owners survive");
-  r.up("ArrowUp"); assert.deepEqual(r.active(), ["attachment_1_forward", "drive_forward", "turn_left"]);
+  r.up("KeyW"); assert.deepEqual(r.active(), ["attachment_1_forward", "drive_forward", "turn_left"]);
   r.controls.engine.pointerUp(10); assert.deepEqual(r.active(), ["attachment_1_forward", "turn_left"]);
 });
 
@@ -657,4 +658,75 @@ test("macOS Command swallowing W's keyup cannot resume driving when Command is r
   r.down("KeyW", { repeat: true }); assert.deepEqual(r.active(), [], "auto-repeat is not a fresh press");
   r.up("KeyW"); r.down("KeyW"); assert.deepEqual(r.active(), ["drive_forward"], "a fresh press drives again");
   r.up("KeyW"); assert.deepEqual(r.active(), []);
+});
+
+test("arrow up/down step the drive speed and never drive; left/right are unbound", () => {
+  for (const id of ["drive_forward", "drive_reverse", "turn_left", "turn_right"]) {
+    assert.equal(DEFAULT_PROFILE.bindings[id].some((b) => b.code.startsWith("Arrow")), false, id);
+  }
+  assert.deepEqual(DEFAULT_PROFILE.bindings.speed_up, [binding("ArrowUp")]);
+  assert.deepEqual(DEFAULT_PROFILE.bindings.speed_down, [binding("ArrowDown")]);
+  assert.equal(HOLD_ACTIONS.has("speed_up"), false); assert.equal(HOLD_ACTIONS.has("speed_down"), false);
+  assert.deepEqual(["Digit1", "Digit2", "Digit3", "Digit4"].map((code) => Object.keys(DEFAULT_PROFILE.bindings).find((id) => DEFAULT_PROFILE.bindings[id].some((b) => b.code === code))),
+    ["speed25", "speed40", "speed60", "speed75"]);
+  const r = rig();
+  r.down("ArrowUp"); r.up("ArrowUp"); r.down("ArrowDown"); r.up("ArrowDown"); r.down("ArrowLeft"); r.down("ArrowRight");
+  assert.deepEqual(r.active(), []); assert.deepEqual(r.presses, ["speed_up", "speed_down"]);
+  const idle = rig(DEFAULT_PROFILE, false);
+  idle.down("ArrowUp"); assert.deepEqual(idle.presses, ["speed_up"], "speed keys work while disconnected, like the presets");
+});
+
+function legacyProfile(name = "Old") {
+  // Shape of a profile saved by the previous version: arrows drive, presets 10-40 %.
+  const bindings = copy(DEFAULT_PROFILE.bindings);
+  delete bindings.speed_up; delete bindings.speed_down;
+  delete bindings.speed25; delete bindings.speed60; delete bindings.speed75;
+  bindings.drive_forward = [binding("KeyW"), binding("ArrowUp")]; bindings.drive_reverse = [binding("KeyS"), binding("ArrowDown")];
+  bindings.turn_left = [binding("KeyA"), binding("ArrowLeft")]; bindings.turn_right = [binding("KeyD"), binding("ArrowRight")];
+  bindings.speed10 = [binding("Digit1")]; bindings.speed20 = [binding("Digit2")]; bindings.speed30 = [binding("Digit3")]; bindings.speed40 = [binding("Digit4")];
+  return { name, bindings };
+}
+
+test("profiles saved by older versions migrate: arrows stop driving and become speed keys", () => {
+  assert.throws(() => validateProfile(legacyProfile()), /Unknown action/);
+  const migrated = validateProfile(migrateProfile(legacyProfile()));
+  assert.deepEqual(migrated.bindings, DEFAULT_PROFILE.bindings);
+  const storage = memoryStore(JSON.stringify({ version: 1, active: "Old", profiles: [legacyProfile()] }));
+  const store = new ProfileStore(storage);
+  assert.equal(store.error, ""); assert.equal(store.active, "Old");
+  assert.deepEqual(store.current().bindings, DEFAULT_PROFILE.bindings);
+  const r = rig(store.current()); r.down("ArrowUp"); r.down("Digit4");
+  assert.deepEqual(r.active(), []); assert.deepEqual(r.presses, ["speed_up", "speed75"]);
+  // Migration is idempotent and leaves current profiles alone.
+  assert.deepEqual(validateProfile(migrateProfile(migrated)), migrated);
+});
+
+test("older profiles that used an arrow for something else keep it and leave that speed key unbound", () => {
+  const old = legacyProfile("Custom");
+  old.bindings.drive_forward = [binding("KeyW")]; old.bindings.undo = [binding("ArrowUp")];
+  old.bindings.turn_left = [binding("KeyA"), binding("ArrowLeft", { shift: true })];
+  const migrated = validateProfile(migrateProfile(old));
+  assert.deepEqual(migrated.bindings.undo, [binding("ArrowUp")]);
+  assert.deepEqual(migrated.bindings.speed_up, []);
+  assert.deepEqual(migrated.bindings.speed_down, [binding("ArrowDown")]);
+  assert.deepEqual(migrated.bindings.turn_left, [binding("KeyA"), binding("ArrowLeft", { shift: true })], "modified arrow chords are kept");
+  assert.deepEqual(migrated.bindings.drive_reverse, [binding("KeyS")]);
+});
+
+test("U toggles the unified attachment motor; older profiles get U when it is free", () => {
+  assert.deepEqual(DEFAULT_PROFILE.bindings.unified_toggle, [binding("KeyU")]);
+  assert.equal(HOLD_ACTIONS.has("unified_toggle"), false);
+  const r = rig(); r.down("KeyU"); r.up("KeyU");
+  assert.deepEqual(r.presses, ["unified_toggle"]); assert.deepEqual(r.active(), []);
+  const idle = rig(DEFAULT_PROFILE, false); idle.down("KeyU");
+  assert.deepEqual(idle.presses, ["unified_toggle"], "the server decides whether it can line the motors up");
+  const old = copy(DEFAULT_PROFILE); delete old.bindings.unified_toggle;
+  assert.deepEqual(validateProfile(migrateProfile(old)).bindings.unified_toggle, [binding("KeyU")]);
+  const taken = copy(DEFAULT_PROFILE); delete taken.bindings.unified_toggle; taken.bindings.logs = [binding("KeyU")];
+  const migrated = validateProfile(migrateProfile(taken));
+  assert.deepEqual(migrated.bindings.unified_toggle, []); assert.deepEqual(migrated.bindings.logs, [binding("KeyU")]);
+  const legacy = legacyProfile(); delete legacy.bindings.unified_toggle;
+  assert.deepEqual(validateProfile(migrateProfile(legacy)).bindings, DEFAULT_PROFILE.bindings);
+  const storage = memoryStore(JSON.stringify({ version: 1, active: "Default", profiles: [old] }));
+  assert.deepEqual(new ProfileStore(storage).current().bindings.unified_toggle, [binding("KeyU")]);
 });

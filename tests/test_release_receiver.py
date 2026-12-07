@@ -31,7 +31,7 @@ def heartbeat_backlog():
 
 def assert_only_fresh_motion(calls):
     assert [(kind, first, second) for _, kind, first, second in calls] == [
-        ("drive", 200, 200), ("attachment", 2, 250),
+        ("drive", 200, 200), ("attachment", 2, -250),   # attachment 1 runs inverted by default
     ]
     assert all(when >= .65 for when, *_ in calls)
 
@@ -89,7 +89,7 @@ def test_motion_between_stop_acks_waits_for_the_last_barrier(settings):
     assert [line for _, line in hub.received if line.startswith("A ")] == ["A 1 S", "A 2 S"]
     assert sum(line == "E motion blocked" for _, line in hub.received) == 2
     assert [(kind, first, second) for _, kind, first, second in calls] == [
-        ("drive", 200, 200), ("attachment", 2, 250),
+        ("drive", 200, 200), ("attachment", 2, -250),   # attachment 1 runs inverted by default
     ]
 
 

@@ -12,11 +12,13 @@ Laptop -> hub
   G <seq>                                          send telemetry now
   M <seq> <n> <dps>                                attachment n (0 or 1): run at dps, 0 = stop (HOLD)
   Y <seq> [n]                                      zero both attachment encoders, or only n (0 or 1)
+  P <seq> <n> <position> <dps>                     run attachment n to a logical position (unified
+                                                   attachment alignment); 'A <seq> P' when it is there
 
 Hub -> laptop
   READY <proto> <watchdog_ms> <max_dps>
   T <seq> <ms> <pos_left> <pos_right> <yaw_raw> <state> <left_dps> <right_dps> <att1> <att2> <yaw_turns>
-  A <seq> <cmd>                                    acknowledgement (C, S, Z)
+  A <seq> <cmd>                                    acknowledgement (C, S, Z, Y, P)
   E <text>                                         error / safety event
 
 yaw_raw is motion_sensor.tilt_angles()[0] in decidegrees, exactly what your
@@ -41,7 +43,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-PROTOCOL_VERSION = 3  # Hub-side yaw wrap counting and boundary telemetry.
+PROTOCOL_VERSION = 4  # 4: P (attachment to position). 3: hub yaw wraps, boundary telemetry.
 
 STATE_IDLE = 0
 STATE_DRIVING = 1
@@ -52,6 +54,7 @@ STATE_NAMES = {0: "idle", 1: "driving", 2: "watchdog stop", 3: "resetting gyro"}
 DEFAULT_WATCHDOG_MS = 500
 DEFAULT_TELEMETRY_MS = 50
 HARD_MAX_DPS = 1100   # same as your MAX_DEG; the receiver never exceeds this
+HARD_DRIVE_DPS = 825  # wheels: 75 % of HARD_MAX_DPS; the receiver never drives faster
 NO_MOTOR = -999999
 
 
@@ -81,6 +84,12 @@ def cmd_get_telemetry(seq: int) -> str:
 
 def cmd_attachment(seq: int, index: int, dps: int) -> str:
     return f"M {seq} {int(index)} {int(dps)}\n"
+
+
+def cmd_align_attachment(seq: int, index: int, position: int, dps: int) -> str:
+    if type(index) is not int or index not in (0, 1):
+        raise ValueError("attachment index must be 0 or 1")
+    return f"P {seq} {index} {int(position)} {max(1, abs(int(dps)))}\n"
 
 
 def cmd_reset_attachments(seq: int, index: int | None = None) -> str:

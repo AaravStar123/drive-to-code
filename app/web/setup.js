@@ -35,7 +35,7 @@
     }
     return value;
   }
-  function defaults() { return Object.fromEntries(ROLES.map((role) => [role.key, { port: role.fallback, inverted: false, ...(role.name ? { name: role.label } : {}) }])); }
+  function defaults() { return Object.fromEntries(ROLES.map((role) => [role.key, { port: role.fallback, inverted: role.kind === "attachment", ...(role.name ? { name: role.label } : {}) }])); }
   function problems(value) {
     const list = [];
     const ports = ROLES.map((role) => value[role.key].port);

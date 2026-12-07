@@ -1,7 +1,7 @@
 {
   "calibration": {
     "DEG_PER_CM": 18.95,
-    "MAX_DRIVE_PCT": 40,
+    "MAX_DRIVE_PCT": 75,
     "MAX_DEG": 1100
   },
   "hub": {
@@ -40,6 +40,8 @@
     "att1_port": "C",
     "att2_name": "Attachment 2",
     "att2_port": "D",
+    "att1_inverted": true,
+    "att2_inverted": true,
     "speed": 40,
     "att_max_deg": 1000
   },

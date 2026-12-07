@@ -139,7 +139,7 @@ async def test_protocol_mismatch_error_says_how_to_fix(settings):
     robot = RealRobot(settings, SimpleNamespace(on_data=None, on_disconnect=None, packet_size=20))
     robot.connected = True
     robot.feed(b"READY 2 500 440\n")
-    with pytest.raises(HubError, match="protocol 2, this app needs 3.*upload receiver on connect"):
+    with pytest.raises(HubError, match="protocol 2, this app needs 4.*upload receiver on connect"):
         await robot._receiver_handshake(robot._program_generation)
 
 
@@ -151,7 +151,7 @@ async def test_missing_telemetry_after_start_is_a_clear_hub_error(settings, monk
         return True
 
     robot.configure = configure
-    robot.feed(b"READY 3 500 440\n")
+    robot.feed(b"READY 4 500 440\n")
     real_wait_for = asyncio.wait_for
     monkeypatch.setattr(asyncio, "wait_for", lambda aw, timeout: real_wait_for(aw, min(timeout, 0.05)))
     with pytest.raises(HubError, match="sent no telemetry"):

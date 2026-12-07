@@ -214,11 +214,12 @@ def test_virtual_attachment_reversal_replays_both_targets(settings):
     assert [m.type for m in route.movements] == ["forward", "attachment", "attachment"]
     extend, retract = route.movements[1:]
     assert extend.encoder["att_delta"] > 0 > retract.encoder["att_delta"]
-    assert retract.position == pytest.approx(hub.physics.raw_position(2), abs=2)
+    sign = -1 if settings.section("attachments")["att1_inverted"] else 1   # raw motor = logical * sign
+    assert retract.position == pytest.approx(hub.physics.raw_position(2) * sign, abs=2)
     program = build_program(route, settings).text
     result = simulate_program(program + "\nprint(motor.relative_position(port.C))\n", settings)
     assert result["status"] == "finished", result["error"]
-    assert int(result["console"][-1]) == pytest.approx(retract.position, abs=3)
+    assert int(result["console"][-1]) * sign == pytest.approx(retract.position, abs=3)
 
 
 def route_json(movement=None, **updates):

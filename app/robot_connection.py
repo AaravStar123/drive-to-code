@@ -640,6 +640,11 @@ class ReceiverClient:
     async def attachment(self, index: int, dps: int):
         await self._send_text(P.cmd_attachment(self._next(), index, dps))
 
+    async def align_attachment(self, index: int, position: int, dps: int, timeout: float) -> bool:
+        """Run one attachment to a logical position; True once the hub reports it there."""
+        s = self._next()
+        return await self._send_wait(P.cmd_align_attachment(s, index, position, dps), s, "P", timeout)
+
     async def reset_attachments(self) -> bool:
         s = self._next()
         return await self._send_wait(P.cmd_reset_attachments(s), s, "Y", 2.0)

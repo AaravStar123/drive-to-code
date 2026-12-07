@@ -163,7 +163,7 @@ def test_long_attachment_move_is_not_truncated(settings):
                    Movement(type="forward", distance_cm=5, speed=30))
     result = simulate_program(build_program(r, settings).text + "\nprint(motor.relative_position(port.C))", settings)
     assert result["status"] == "finished", result["error"]
-    assert abs(int(result["console"][-1]) - 1800) <= 3
+    assert abs(int(result["console"][-1]) * -1 - 1800) <= 3   # attachment 1 is inverted by default
 
 
 def test_stalled_attachment_aborts_and_stops(settings):
