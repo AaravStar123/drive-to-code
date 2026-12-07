@@ -15,7 +15,7 @@ Laptop -> hub
 
 Hub -> laptop
   READY <proto> <watchdog_ms> <max_dps>
-  T <seq> <ms> <pos_left> <pos_right> <yaw_raw> <state> <left_dps> <right_dps> <att1> <att2>
+  T <seq> <ms> <pos_left> <pos_right> <yaw_raw> <state> <left_dps> <right_dps> <att1> <att2> <yaw_turns>
   A <seq> <cmd>                                    acknowledgement (C, S, Z)
   E <text>                                         error / safety event
 
@@ -27,13 +27,21 @@ normalized by their configured inversion signs. Velocities are logical too.
 att1/att2 are motor.relative_position() of the attachment ports, or
 NO_MOTOR if nothing is plugged in there.
 
+yaw_turns counts +/-180 degree wraps of yaw_raw, tracked on the hub every
+10 ms (reset with the gyro). Continuous yaw_raw = yaw_raw + 3600 * yaw_turns,
+so a fast spin between two sparse telemetry reports is never aliased.
+
+Besides the periodic report, the receiver sends a T line immediately whenever
+an applied command changes motion (drive speeds, attachment run/stop, stop),
+so recordings get a measured boundary at the moment a movement changed.
+
 The hub stops ALL motors (HOLD) if it hears nothing for watchdog_ms.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-PROTOCOL_VERSION = 2  # Per-attachment zeroing and logical direction normalization.
+PROTOCOL_VERSION = 3  # Hub-side yaw wrap counting and boundary telemetry.
 
 STATE_IDLE = 0
 STATE_DRIVING = 1
@@ -93,11 +101,19 @@ class Telemetry:
     right_dps: int
     att1: int = NO_MOTOR
     att2: int = NO_MOTOR
+    yaw_turns: int | None = None
 
     @property
     def yaw(self) -> float:
         """Same sign and units as your getYaw(): clockwise positive degrees."""
         return self.yaw_raw / 10 * -1
+
+    @property
+    def continuous_yaw(self) -> float | None:
+        """getYaw() frame without wrapping, when the hub counted wraps (protocol 3)."""
+        if self.yaw_turns is None:
+            return None
+        return (self.yaw_raw + 3600 * self.yaw_turns) / 10 * -1
 
 
 @dataclass
@@ -125,7 +141,7 @@ def parse_line(line: str):
         return None
     tag = parts[0]
     try:
-        if tag == "T" and len(parts) in (9, 11):
+        if tag == "T" and len(parts) in (9, 11, 12):
             sample = Telemetry(*[int(p) for p in parts[1:]])
             if sample.state not in STATE_NAMES or abs(sample.left_dps) > HARD_MAX_DPS or abs(sample.right_dps) > HARD_MAX_DPS:
                 return None

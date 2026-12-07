@@ -109,3 +109,50 @@ The first native CI matrix passed macOS/Linux on both Python versions. Windows e
 - Exact unsampled movement transitions and high-speed/sparse-telemetry yaw aliasing still require a protocol/rate design change. Final recording stop now obtains fresh telemetry, but that does not reconstruct missing intermediate samples.
 - The immutable legacy PID retains its documented yaw-wrap behavior and some audited physical-motion limitations, including stalled-loop termination and low-speed floors. Process timeouts protect previews; they do not add a hardware watchdog to arbitrary exported PID loops.
 - Some lower-level parser/test-double audit findings remain separate repair work. Preview isolation is a bounded process boundary, not an OS security sandbox for untrusted Python.
+
+## No-PID Code Generation (supersedes the PID sections above)
+
+The user-PID workflow described under **Robot Setup**, **Screenshot Controller
+Follow-Up** and **Automatic Setup** has been removed. There is one mode:
+
+- Generated programs are self-contained SPIKE App 3 Python using only `hub`,
+  `motor`, `motor_pair`, `runloop` and `time`. They define their own bounded
+  helpers (`drive`, `turn`, `arc`, `attachment`, `attachment_startup`,
+  `reset_gyro`) with stall/deadline exits and guaranteed motor stops, and
+  `app/program_check.py` verifies that every name and import resolves on the
+  hub before a program is shown, exported, previewed or run.
+- Wiring, inversion, `DEG_PER_CM`, `MAX_DEG`, `MAX_DRIVE_PCT`, `att_max_deg`
+  and manual-driving acceleration come from robot settings. PID gains are no
+  longer settings; old `config.json` files with `pid`, `pid_file` or gain keys
+  still load and those keys are ignored.
+- Removed modules: `app/pid_profile.py`, `app/pid_inference.py`,
+  `app/example_profiles.py`. Removed endpoints: `/api/pid_analyze`,
+  `/api/pid_infer`, `/api/pid_template`, `/api/robot_template`,
+  `/api/settings_from_pid` and `/api/setup`; robot setup (ports and motor
+  directions) saves through `/api/settings`.
+- `hub/robot_pid.py`, its backup and `hub/examples/blocks_pid.py` were deleted;
+  nothing in the app or tests used them (they remain in git history).
+- Round-trip simulator replay (drive, turn, reverse) ends within ~1.3 cm of the
+  recorded pose without settle pauses (previously up to 15 cm) and within
+  ~0.2 cm with `settle_ms = 400`.
+
+## Dev-team integration (branch `dev-team-upgrade`)
+
+Four squads' branches merged onto `main`: Platform & CI (server boundary,
+launcher, scripts, ruff, CI matrix), Robot Link (receiver protocol 3, strict
+COBS, connect retries), Motion & Codegen (no PID, self-contained programs,
+settle between moves, B013 arcs) and the UI revamp (stepper layout, themes,
+ports-only setup, preview playback). Integration fixes:
+
+- `/api/health` from Platform kept; every PID endpoint and `/api/setup` gone,
+  and the server-boundary test lists updated to the surviving endpoints.
+- `Settings` load keeps Platform's typed `SettingsError` (also for unreadable
+  files) and Motion's silent drop of retired PID keys.
+- `launcher.py --check` no longer checks a PID file.
+- The moved pre-push callable test (user-PID function binding) was removed; the
+  moved route-geometry test now expects edited arcs to convert from their
+  planned geometry (B013) instead of being refused.
+- Settings dialog calibration is `DEG_PER_CM`, `MAX_DRIVE_PCT`, `MAX_DEG`;
+  code-panel highlighting names the generated helpers.
+- Receiver protocol 3 requires uploading `hub/receiver.py` once (automatic on
+  Connect unless disabled); documented in the README.

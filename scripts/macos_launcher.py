@@ -266,7 +266,22 @@ def launch(arguments):
         # Even interruption inside Popen can leave a delivered LaunchServices request.
         return _cancel_launch(run, child, control)
     run.cleanup()
+    if result:
+        # The host's output went to log files; show why it stopped right here.
+        show_log_tail(ROOT / ".venv" / "drive-recorder.log", ROOT / ".venv" / "drive-recorder.err.log")
     return result
+
+
+def show_log_tail(*paths, lines=25):
+    """Print the end of each nonempty startup log so failures are visible in Terminal."""
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf8", errors="replace").rstrip()
+        except OSError:
+            continue
+        if text:
+            print(f"--- last lines of {path.name} ---", flush=True)
+            print("\n".join(text.splitlines()[-lines:]), flush=True)
 
 
 if __name__ == "__main__":

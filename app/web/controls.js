@@ -170,6 +170,9 @@
     keyUp(event, { blocked = false, capture = false } = {}) {
       const handled = this.down.has(event.code);
       this.down.delete(event.code); this.suppressed.delete(event.code); this.shortcutQuarantine.delete(event.code); this.updateMods(event, false);
+      // macOS browsers swallow keyup for keys released while Command is held. Forget
+      // those keys when Command is released, so a stale W can never resume driving.
+      if (MOD_CODE[event.code] === "meta" && !this.mods.meta) for (const code of [...this.down]) if (!MOD_CODE[code]) { this.down.delete(code); this.suppressed.delete(code); this.shortcutQuarantine.delete(code); }
       this.recompute(blocked || capture, !capture);
       return handled;
     }

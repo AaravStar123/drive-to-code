@@ -1,5 +1,4 @@
 """The official LEGO framing and messages (docs: lego.github.io/spike-prime-docs)."""
-import os
 import random
 import struct
 

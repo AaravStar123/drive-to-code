@@ -204,12 +204,12 @@ async def test_stale_connect_never_changes_replacement(settings, monkeypatch, fa
         await c.disconnect()
 
 
-async def test_topology_and_pid_settings_rejected_before_mutation(settings):
+async def test_topology_settings_rejected_before_mutation(settings):
     c = memory_controller(settings)
     original = settings.to_dict()
     for update in ({"hub": {"left_inverted": True}}, {"attachments": {"att1_port": "A"}},
-                   {"pid_file": "another.py"}, {"calibration": {"KP_DRIVE": 12}}):
-        with pytest.raises(ValueError, match="Disconnect before changing motor assignments or PID"):
+                   {"hub": {"run_slot": 17}}, {"simulator": {"left_encoder_sign": 1}}):
+        with pytest.raises(ValueError, match="Disconnect before changing motor assignments"):
             c.save_settings(update)
         assert settings.to_dict() == original
     await c.disconnect()

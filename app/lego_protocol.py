@@ -79,29 +79,52 @@ def cobs_encode(data: bytes) -> bytearray:
     return buffer
 
 
+class FrameError(ValueError):
+    """A frame that is not a valid encoding of any message (sync error)."""
+
+
+def _unescape(code: int):
+    """Strict inverse of the encoder's code byte: (delimiter value, block size)."""
+    if code == NO_DELIMITER:
+        return None, MAX_BLOCK_SIZE + 1
+    # Encoder codes are 3..254: delimiter value 0..2 times 84 plus 1..84, offset 2.
+    if not COBS_CODE_OFFSET < code < NO_DELIMITER:
+        raise FrameError(f"invalid COBS code byte 0x{code:02X}")
+    value, block = divmod(code - COBS_CODE_OFFSET, MAX_BLOCK_SIZE)
+    if block == 0:
+        block = MAX_BLOCK_SIZE
+        value -= 1
+    if not 0 <= value <= DELIMITER:
+        raise FrameError(f"invalid COBS delimiter value in code 0x{code:02X}")
+    return value, block
+
+
 def cobs_decode(data: bytes) -> bytearray:
+    """Decode one COBS block sequence, rejecting anything the encoder cannot emit.
+
+    The official example decoder is permissive: truncated blocks, impossible
+    code bytes, and literal bytes in the delimiter domain all decode to some
+    payload. A noisy radio must produce a sync error instead of a different,
+    plausible message (for example a fake "upload accepted" response).
+    """
     buffer = bytearray()
     if not data:
         return buffer
-
-    def unescape(code: int):
-        if code == 0xFF:
-            return None, MAX_BLOCK_SIZE + 1
-        value, block = divmod(code - COBS_CODE_OFFSET, MAX_BLOCK_SIZE)
-        if block == 0:
-            block = MAX_BLOCK_SIZE
-            value -= 1
-        return value, block
-
-    value, block = unescape(data[0])
+    value, block = _unescape(data[0])
     for byte in data[1:]:
         block -= 1
         if block > 0:
+            if byte <= DELIMITER:
+                raise FrameError("delimiter-domain byte inside a COBS block")
             buffer.append(byte)
             continue
         if value is not None:
             buffer.append(value)
-        value, block = unescape(byte)
+        value, block = _unescape(byte)
+    # The final block must be complete, and only a delimiter-free terminator
+    # (value 0, never a full 0xFF block) can end a frame.
+    if block != 1 or value != 0:
+        raise FrameError("truncated or unterminated COBS frame")
     return buffer
 
 
@@ -115,11 +138,18 @@ def pack(data: bytes) -> bytes:
 
 
 def unpack(frame: bytes) -> bytes:
-    """Remove framing, undo XOR, COBS decode."""
+    """Remove framing, undo XOR, COBS decode. Raises FrameError on invalid input."""
     start = 1 if frame and frame[0] == 0x01 else 0
     end = len(frame) - 1 if frame and frame[-1] == DELIMITER else len(frame)
     unframed = bytes(b ^ XOR for b in frame[start:end])
+    if not unframed:
+        raise FrameError("empty frame")
     return bytes(cobs_decode(unframed))
+
+
+# Largest encoded frame we buffer. The hub negotiates far smaller messages
+# (max_message_size is a few KiB); anything longer is noise or a lost delimiter.
+MAX_FRAME_BYTES = 16384
 
 
 class FrameAssembler:
@@ -127,13 +157,17 @@ class FrameAssembler:
 
     Follows the deframing table in docs/source/encoding.rst: 0x01 starts a
     high-priority message (pausing any low-priority one), 0x02 ends the
-    message in progress.
+    message in progress. Each buffer is bounded; an overlong frame is dropped
+    through its own end delimiter, so the next frame is decoded intact.
     """
 
-    def __init__(self):
+    def __init__(self, max_frame: int = MAX_FRAME_BYTES):
         self.low = bytearray()
         self.high: bytearray | None = None
+        self.max_frame = max_frame
         self.sync_errors = 0
+        self._discard_low = False
+        self._discard_high = False
 
     def feed(self, data: bytes) -> list[bytes]:
         messages: list[bytes] = []
@@ -142,20 +176,37 @@ class FrameAssembler:
                 if self.high is not None:  # illegal state per docs: resync
                     self.sync_errors += 1
                     self.low = bytearray()
+                    self._discard_low = False
                 self.high = bytearray()
+                self._discard_high = False
             elif byte == 0x02:
-                target = self.high if self.high is not None else self.low
-                if target:
+                high = self.high is not None
+                target = self.high if high else self.low
+                discarding = self._discard_high if high else self._discard_low
+                if target and not discarding:
                     try:
                         messages.append(unpack(bytes(target) + b"\x02"))
                     except Exception:
                         self.sync_errors += 1
-                if self.high is not None:
+                if high:
                     self.high = None
+                    self._discard_high = False
                 else:
                     self.low = bytearray()
-            else:
-                (self.high if self.high is not None else self.low).append(byte)
+                    self._discard_low = False
+            elif self.high is not None:
+                if not self._discard_high:
+                    self.high.append(byte)
+                    if len(self.high) > self.max_frame:
+                        self.high = bytearray()
+                        self._discard_high = True
+                        self.sync_errors += 1
+            elif not self._discard_low:
+                self.low.append(byte)
+                if len(self.low) > self.max_frame:
+                    self.low = bytearray()
+                    self._discard_low = True
+                    self.sync_errors += 1
         return messages
 
 
@@ -183,6 +234,8 @@ def clear_slot_request(slot: int) -> bytes:
 
 def start_file_upload_request(file_name: str, slot: int, file_crc: int) -> bytes:
     _check_slot(slot)
+    if not isinstance(file_name, str) or not file_name or "\x00" in file_name:
+        raise ValueError("file name must be a non-empty string without NUL characters")
     encoded = file_name.encode("utf8")
     if len(encoded) > 31:
         raise ValueError("file name too long (max 31 bytes)")
@@ -231,8 +284,13 @@ class InfoResponse:
         return f"{self.firmware_major}.{self.firmware_minor}.{self.firmware_build}"
 
 
+INFO_RESPONSE_SIZE = struct.calcsize("<BBBHBBHHHHH")
+
+
 def parse_info_response(data: bytes) -> InfoResponse:
-    values = struct.unpack("<BBBHBBHHHHH", data[:17])
+    if len(data) < INFO_RESPONSE_SIZE or data[0] != INFO_RESPONSE:
+        raise ValueError(f"malformed InfoResponse ({len(data)} bytes)")
+    values = struct.unpack("<BBBHBBHHHHH", data[:INFO_RESPONSE_SIZE])
     return InfoResponse(*values[1:])
 
 
@@ -245,9 +303,18 @@ def parse_string(data: bytes) -> str:
     return data[1:].split(b"\x00", 1)[0].decode("utf8", errors="replace")
 
 
-def parse_tunnel(data: bytes) -> bytes:
+def _sized_payload(data: bytes, kind: int, name: str) -> bytes:
+    """Payload of a <id><uint16 size><payload> message whose size must be exact."""
+    if len(data) < 3 or data[0] != kind:
+        raise ValueError(f"malformed {name} header")
     size = struct.unpack("<H", data[1:3])[0]
-    return bytes(data[3:3 + size])
+    if size != len(data) - 3:
+        raise ValueError(f"{name} declares {size} bytes but carries {len(data) - 3}")
+    return bytes(data[3:])
+
+
+def parse_tunnel(data: bytes) -> bytes:
+    return _sized_payload(data, TUNNEL_MESSAGE, "TunnelMessage")
 
 
 def parse_program_flow_notification(data: bytes) -> bool:
@@ -277,8 +344,7 @@ class DeviceState:
 
 
 def parse_device_notification(data: bytes) -> DeviceState:
-    size = struct.unpack("<H", data[1:3])[0]
-    payload = data[3:3 + size]
+    payload = _sized_payload(data, DEVICE_NOTIFICATION, "DeviceNotification")
     state = DeviceState()
     while payload:
         kind = payload[0]

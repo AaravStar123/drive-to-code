@@ -20,8 +20,8 @@ import runloop
 import time
 from hub import port, motion_sensor
 
-PROTO = 2
-LEFT = port.F    # @left_port  (left drive motor, same as your PID file)
+PROTO = 3
+LEFT = port.F    # @left_port  (left drive motor, set from Robot setup)
 RIGHT = port.E   # @right_port (right drive motor)
 ATT = [port.C, port.D]   # @att_ports (attachment 1, attachment 2)
 LEFT_SIGN = 1    # @left_sign
@@ -32,7 +32,8 @@ NO_MOTOR = -999999
 
 cfg = {'max_dps': 440, 'watchdog_ms': 500, 'telemetry_ms': 50}
 st = {'last': time.ticks_ms(), 'lv': 0, 'rv': 0, 'mode': 0, 'seq': 0,
-      'acc': 800, 'epoch': 0, 'fault': False, 'reset': None}
+      'acc': 800, 'epoch': 0, 'fault': False, 'reset': None,
+      'yaw_prev': None, 'turns': 0, 'tel_now': False, 'err_at': None}
 inbox = []
 att_v = [0, 0]
 att_pending = [False, False]
@@ -153,22 +154,43 @@ def moving():
     return st['fault'] or st['lv'] != 0 or st['rv'] != 0 or att_v[0] != 0 or att_v[1] != 0
 
 
+def track_yaw():
+    # Count +/-180 wraps every loop (10 ms), so a fast spin between two
+    # telemetry reports can never alias: continuous = yaw_raw + 3600 * turns.
+    raw = motion_sensor.tilt_angles()[0]
+    prev = st['yaw_prev']
+    if prev is not None:
+        if raw - prev > 1800:
+            st['turns'] -= 1
+        elif raw - prev < -1800:
+            st['turns'] += 1
+    st['yaw_prev'] = raw
+    return raw
+
+
 def telemetry():
-    send('T %d %d %d %d %d %d %d %d %d %d' % (
+    st['tel_now'] = False
+    send('T %d %d %d %d %d %d %d %d %d %d %d' % (
         st['seq'], time.ticks_ms(),
         motor.relative_position(LEFT) * LEFT_SIGN, motor.relative_position(RIGHT) * RIGHT_SIGN,
-        motion_sensor.tilt_angles()[0], st['mode'], st['lv'], st['rv'],
-        att_pos(0), att_pos(1)))
+        track_yaw(), st['mode'], st['lv'], st['rv'],
+        att_pos(0), att_pos(1), st['turns']))
 
 
 def apply_drive(lv, rv, acc):
     if lv == 0 and rv == 0:
+        was_moving = st['lv'] != 0 or st['rv'] != 0
         if not stop_drive():
             raise OSError('drive stop failed')
         st['mode'] = 0
+        if was_moving:
+            st['tel_now'] = True
     elif (lv, rv, acc, st['mode']) != (st['lv'], st['rv'], st['acc'], 1):
+        changed = (lv, rv) != (st['lv'], st['rv'])
         motor_pair.move_tank(motor_pair.PAIR_1, lv * LEFT_SIGN, rv * RIGHT_SIGN, acceleration=acc)
         st['lv'], st['rv'], st['acc'], st['mode'] = lv, rv, acc, 1
+        if changed:
+            st['tel_now'] = True   # measured boundary at the moment motion changed
 
 
 async def handle(line, received=None, epoch=None):
@@ -204,6 +226,7 @@ async def handle(line, received=None, epoch=None):
         if not stop_motors():
             raise OSError('motor stop failed')
         send('A %d S' % seq)
+        st['tel_now'] = True
     elif c == 'H':
         pass
     elif c == 'G':
@@ -217,14 +240,18 @@ async def handle(line, received=None, epoch=None):
         i = values[1]
         v = clamp(values[2], -HARD_MAX_DPS, HARD_MAX_DPS)
         if v == 0:
+            was_moving = att_v[i] != 0
             if not stop_attachment(i):
                 raise OSError('attachment stop failed')
+            if was_moving:
+                st['tel_now'] = True
         elif v != att_v[i]:
             # Preserve the previous stop obligation when an update fails.
             att_pending[i] = True
             motor.run(ATT[i], v * ATT_SIGN[i])
             att_v[i] = v
             att_pending[i] = False
+            st['tel_now'] = True
     elif c == 'Y':
         ok = True
         for i in ([values[1]] if len(values) == 2 else (0, 1)):
@@ -274,13 +301,22 @@ async def main():
                     stop_motors()
                     st['mode'] = 2
                     send('E watchdog')
-                # Bounded work leaves the watchdog and telemetry time to run.
-                if inbox:
-                    await handle(*inbox.pop(0))
+                # Every handler is nonblocking, so drain a bounded batch: a
+                # burst (drive + attachment + heartbeat) applies in one tick.
+                handled = 0
+                while inbox and handled < 8:
+                    handled += 1
+                    try:
+                        await handle(*inbox.pop(0))
+                    except Exception as e:
+                        # Every rejected command is reported, and fails closed.
+                        stop_motors()
+                        send('E bad %s' % e)
                 reset = st['reset']
                 if reset is not None and time.ticks_diff(now, reset[1]) >= 0:
                     if reset[3] == 0:
                         motion_sensor.reset_yaw(reset[2])
+                        st['turns'], st['yaw_prev'] = 0, None
                         reset[1], reset[3] = time.ticks_add(now, 50), 1
                     else:
                         # Settling-time motion stays blocked even if a backlog
@@ -290,11 +326,20 @@ async def main():
                         send('A %d Z' % reset[0])
                         telemetry()
                 if time.ticks_diff(now, next_tel) >= 0:
-                    telemetry()
+                    # Schedule first: a failing sensor read must not retry (and
+                    # flood the radio) every loop.
                     next_tel = time.ticks_add(now, cfg['telemetry_ms'])
+                    telemetry()
+                elif st['tel_now']:
+                    telemetry()
+                else:
+                    track_yaw()
             except Exception as e:
                 stop_motors()
-                send('E bad %s' % e)
+                # Report a persistent fault at most every 500 ms.
+                if st['err_at'] is None or time.ticks_diff(time.ticks_ms(), st['err_at']) >= 500:
+                    st['err_at'] = time.ticks_ms()
+                    send('E bad %s' % e)
             await runloop.sleep_ms(10)
     finally:
         stop_motors()

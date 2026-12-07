@@ -4,6 +4,13 @@ It plugs in where BleTransport would, so RealRobot/HubConnection run their
 real code: framing, packet splitting, upload with CRC checks, program start,
 TunnelMessage. Behind it, the uploaded program (receiver.py) really runs in
 the simulator runtime. Only the radio and the real firmware are missing.
+
+Program execution and the radio link are modelled independently (B093):
+* a program that returns or crashes ends like on HubOS: `running` clears and
+  a ProgramFlowNotification(STOP) is sent;
+* `close()`/`drop_radio()` is a radio loss: the program keeps running (its
+  watchdog must stop the motors) and nothing more reaches the app;
+* `power_off()` ends everything (tests use it for cleanup).
 """
 import struct
 import threading
@@ -30,15 +37,38 @@ class FakeHubTransport:
         self.connected = False
         self.raw_writes = []
         self._reply_lock = threading.Lock()
+        self._program_lock = threading.RLock()
+        self._cleanup_timer = None
+        self.radio_drops = 0
 
     async def open(self):
         self.connected = True
 
     async def close(self):
+        self.drop_radio(notify=False)
+
+    def drop_radio(self, notify=True):
+        """Radio loss: the hub program keeps running, the app hears nothing more."""
+        was_connected = self.connected
+        self.connected = False
+        if was_connected:
+            self.radio_drops += 1
+            if notify:
+                self.loop.call_soon_threadsafe(self.on_disconnect)
+        if self.running and self._cleanup_timer is None:
+            # Test-process hygiene only: an orphaned program is powered off later.
+            self._cleanup_timer = threading.Timer(3.0, self.power_off)
+            self._cleanup_timer.daemon = True
+            self._cleanup_timer.start()
+
+    def power_off(self):
         self.connected = False
         self._stop_program()
 
     async def write(self, data: bytes):
+        if not self.connected:
+            from app.robot_connection import HubError
+            raise HubError("not connected")
         assert len(data) <= self.packet_size, "app wrote a packet bigger than max_packet_size"
         self.raw_writes.append(bytes(data))
         for msg in self.asm.feed(data):
@@ -46,6 +76,8 @@ class FakeHubTransport:
 
     # --- hub -> app ---------------------------------------------------------
     def _reply(self, payload: bytes):
+        if not self.connected:
+            return  # nothing reaches the app over a dropped radio link
         frame = L.pack(payload)
         # A real hub sends one notification stream; the lock keeps the packets of
         # one frame together when the program thread and the protocol both reply.
@@ -106,19 +138,36 @@ class FakeHubTransport:
         clock = RealClock()
         rt = SpikeRuntime(ph, clock, on_tunnel_send=lambda b: self._reply(L.tunnel_message(b)))
 
+        entry = {}
+
         def run():
             try:
                 rt.run_source(source)
             except SimStop:
                 pass
+            except Exception as error:   # a crashing program also ends
+                entry["error"] = error
+            finally:
+                self._program_ended(entry)
 
         th = threading.Thread(target=run, daemon=True)
-        self.running = {"rt": rt, "clock": clock, "thread": th, "physics": ph}
+        entry.update({"rt": rt, "clock": clock, "thread": th, "physics": ph})
+        with self._program_lock:
+            self.running = entry
         th.start()
 
-    def _stop_program(self):
-        if self.running:
-            self.running["clock"].stopped = True
-            self.running["thread"].join(timeout=1)
+    def _program_ended(self, entry):
+        with self._program_lock:
+            if self.running is not entry:
+                return   # stopped explicitly; that path notified already
             self.running = None
+        self._reply(bytes([L.PROGRAM_FLOW_NOTIFICATION, L.PROGRAM_ACTION_STOP]))
+
+    def _stop_program(self):
+        with self._program_lock:
+            entry, self.running = self.running, None
+        if entry:
+            entry["clock"].stopped = True
+            if entry["thread"] is not threading.current_thread():
+                entry["thread"].join(timeout=1)
             self._reply(bytes([L.PROGRAM_FLOW_NOTIFICATION, L.PROGRAM_ACTION_STOP]))

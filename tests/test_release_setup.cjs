@@ -1,4 +1,4 @@
-// JavaScript, test_release_setup.cjs, Node test runner: isolated setup DOM/API regressions.
+// JavaScript, test_release_setup.cjs, Node test runner: Robot setup (motor ports only) DOM/API regressions.
 "use strict";
 
 const test = require("node:test");
@@ -10,444 +10,140 @@ const source = fs.readFileSync(path.join(__dirname, "../app/web/setup.js"), "utf
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 
-function harness() {
-  const timers = new Map(), queuedClose = [], calls = [], accepted = [];
-  let now = 0, timerId = 0;
-  class Element {
-    constructor(tag) {
-      this.tagName = tag;
-      this.children = [];
-      this.attributes = {};
-      this.dataset = {};
-      this.style = {};
-      this.handlers = {};
-      this.className = "";
-      this.hidden = this.disabled = this.open = false;
-      this.value = "";
-      this.classList = {
-        toggle: (name, value) => {
-          const names = new Set(this.className.split(/\s+/).filter(Boolean));
-          const on = value ?? !names.has(name);
-          if (on) names.add(name); else names.delete(name);
-          this.className = [...names].join(" ");
-          return on;
-        },
-        add: (name) => this.classList.toggle(name, true),
-        remove: (name) => this.classList.toggle(name, false),
-        contains: (name) => this.className.split(/\s+/).includes(name),
-      };
-    }
-    set textContent(value) { this.replaceChildren(); this.text = String(value); }
-    get textContent() { return (this.text || "") + this.children.map((child) => child.textContent).join(""); }
-    get firstChild() { return this.children[0]; }
-    get lastChild() { return this.children.at(-1); }
-    get isConnected() { return this === body || Boolean(this.parent?.isConnected); }
-    get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); }
-    get validity() {
-      const valueMissing = !this.disabled && this.required && this.value === "";
-      const invalidNumber = !this.disabled && this.type === "number" && this.value !== "" &&
-        (!Number.isFinite(this.valueAsNumber) || (this.min !== undefined && this.valueAsNumber < Number(this.min)) ||
-          (this.max !== undefined && this.valueAsNumber > Number(this.max)));
-      return { valid: !valueMissing && !invalidNumber, valueMissing: Boolean(valueMissing) };
-    }
-    get validationMessage() { return this.validity.valid ? "" : "Invalid field value"; }
-    append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
-    replaceChildren(...children) {
-      this.children.forEach((child) => { child.parent = null; });
-      this.children = [];
-      this.text = "";
-      this.append(...children);
-    }
-    setAttribute(name, value) { this.attributes[name] = String(value); }
-    removeAttribute(name) { delete this.attributes[name]; }
-    addEventListener(name, fn) { (this.handlers[name] ||= []).push(fn); }
-    emit(name, event = {}) { return Promise.all((this.handlers[name] || []).map((fn) => fn({ preventDefault() {}, ...event }))); }
-    click() { return this.disabled ? Promise.resolve() : this.emit("click"); }
-    focus() {}
-    descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
-    querySelector(selector) {
-      let parent = this;
-      for (const part of selector.split(" ")) {
-        parent = parent?.descendants().find((child) => part.startsWith(".") ? child.classList.contains(part.slice(1)) :
-          part.startsWith("#") ? child.id === part.slice(1) : child.tagName === part);
-      }
-      return parent || null;
-    }
-    showModal() { this.open = true; }
-    close() { this.open = false; queuedClose.push(() => this.emit("close")); }
+class Element {
+  constructor(tag) {
+    this.tagName = tag; this.children = []; this.attributes = {}; this.dataset = {}; this.handlers = {};
+    this.className = ""; this.hidden = false; this.disabled = false; this.open = false; this.value = ""; this.checked = false; this.text = "";
+    this.classList = {
+      toggle: (name, on) => { const names = new Set(this.className.split(/\s+/).filter(Boolean)); const value = on ?? !names.has(name); if (value) names.add(name); else names.delete(name); this.className = [...names].join(" "); return value; },
+      add: (name) => this.classList.toggle(name, true), remove: (name) => this.classList.toggle(name, false),
+      contains: (name) => this.className.split(/\s+/).includes(name),
+    };
   }
+  set textContent(value) { this.children = []; this.text = String(value); }
+  get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
+  append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
+  replaceChildren(...children) { this.children = []; this.text = ""; this.append(...children); }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  addEventListener(name, fn) { (this.handlers[name] ||= []).push(fn); }
+  emit(name, event = {}) { return Promise.all((this.handlers[name] || []).map((fn) => fn({ preventDefault() {}, ...event }))); }
+  click() { return this.disabled ? Promise.resolve() : this.emit("click"); }
+  descendants() { return this.children.flatMap((child) => child.descendants ? [child, ...child.descendants()] : [child]); }
+  querySelector(selector) {
+    const [id, tag] = selector.split(" ");
+    const scope = id.startsWith("#") ? this.descendants().find((node) => node.id === id.slice(1)) : this;
+    return tag ? scope?.descendants().find((node) => node.tagName === tag) || null : scope || null;
+  }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+}
+
+function harness({ status = "disconnected", confirmResult = true } = {}) {
+  const calls = [], accepted = [], toasts = [], releases = [], confirms = [];
   const body = new Element("body");
-  const document = {
-    body, readyState: "complete", createElement: (tag) => new Element(tag),
-    getElementById: (id) => body.descendants().find((element) => element.id === id) || null,
-  };
+  const document = { body, createElement: (tag) => new Element(tag), createTextNode: (text) => ({ textContent: text }) };
   const context = vm.createContext({
-    document, window: { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {} },
-    state: { status: { mode: "none", status: "disconnected" } },
-    releaseAll() {}, acceptSettings: (settings) => accepted.push(clone(settings)), renderStatus() {}, log() {}, toast() {},
-    setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { at: now + delay, fn }); return id; },
-    clearTimeout: (id) => timers.delete(id),
+    document, window: { addEventListener() {} }, Promise,
+    state: { status: { status } },
+    releaseAll: (reason) => releases.push(reason), acceptSettings: (value) => accepted.push(clone(value)),
+    renderStatus() {}, log() {}, toast: (text) => toasts.push(text), confirm: (text) => { confirms.push(text); return confirmResult; },
     api: (name, request) => new Promise((resolve, reject) => calls.push({ name, body: request && clone(request), resolve, reject })),
   });
-  // Export closure access in memory; execute all production state transitions and render functions unchanged.
-  const access = `globalThis.probe = {openRobotSetup, requestClose, goTo, saveProfile, switchMode, importProfile, validate, profileValues,
-    get ui(){return ui}, get dialog(){return dialog},
-    snapshot:()=>({draft,advanced,inferred,inferencePending,loaded,busy,epoch,revision,step})};`;
-  assert.match(source, /\}\)\(\);\s*$/);
-  vm.runInContext(source.replace(/\}\)\(\);\s*$/, `${access}\n})();`), context);
+  context.window.openRobotSetup = null;
+  vm.runInContext(source, context);
+  const find = (id) => body.descendants().find((node) => node.id === id);
   return {
-    probe: context.probe, calls, accepted, document,
-    snapshot: () => clone(context.probe.snapshot()),
-    writes: () => calls.filter((call) => call.name === "setup" && call.body),
-    inferences: () => calls.filter((call) => call.name === "pid_infer"),
-    advance(ms) {
-      now += ms;
-      for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.fn(); }
+    context, calls, accepted, toasts, releases, confirms, find,
+    dialog: () => body.children.find((child) => child.id === "dlgRobotSetup"),
+    open: async (settings) => {
+      const opening = context.window.openRobotSetup();
+      assert.equal(calls.at(-1).name, "settings"); assert.equal(calls.at(-1).body, undefined, "setup reads settings with GET");
+      calls.at(-1).resolve(clone(settings)); await opening; await settle();
     },
-    async flushClose() { for (const callback of queuedClose.splice(0)) await callback(); },
-    async edit(id, value, event = "input") {
-      const field = document.getElementById(id);
-      assert.ok(field, `Missing field ${id}`);
-      field.value = String(value);
-      await field.emit(event);
-    },
+    async change(id, value) { const field = find(id); assert.ok(field, id); field.value = value; await field.emit("change"); },
+    async input(id, value) { const field = find(id); assert.ok(field, id); field.value = value; await field.emit("input"); },
   };
 }
-
 const settings = {
-  pid: {
-    source: "# Saved custom PID", name: "Team profile",
-    functions: { drive: "customDrive", slow_drive: "", turn: "turn", reset_gyro: "resetGyro", get_yaw: "", attachment: "attachmentTo", reset_attachment: "resetAttachment" },
-    arguments: { drive: ["distance", "speed", "heading"], slow_drive: [], turn: ["heading", "direction", "speed"], reset_gyro: [], get_yaw: [], attachment: ["port", "position", "speed"], reset_attachment: ["port"] },
-    source_ports: { left: "F", right: "E", attachment_1: "C", attachment_2: "D" },
-    constants: { CUSTOM_GAIN: 3 }, startup_calls: [], distance_unit: "cm", speed_unit: "percent", turn_mode: "absolute",
-  },
-  hub: { left_port: "F", right_port: "E", left_inverted: true, right_inverted: false },
-  attachments: { att1_port: "C", att2_port: "D", att1_name: "Fork", att2_name: "Arm", att1_inverted: false, att2_inverted: true, att_max_deg: 600 },
-  calibration: { KP_DRIVE: 77 }, simulator: { custom_setting: 19 }, codegen: { reset_gyro_at_start: true },
-  startup: { att1_mode: "absolute", att1_position: 42, att2_mode: "none", att2_position: 17, speed: 25, timeout_ms: 5500, skip_missing: false },
+  hub: { left_port: "F", right_port: "E", left_inverted: false, right_inverted: true, receiver_slot: 19 },
+  attachments: { att1_port: "C", att2_port: "D", att1_name: "Claw", att2_name: "Arm", att1_inverted: false, att2_inverted: false, speed: 40 },
+  calibration: { DEG_PER_CM: 18.95 },
 };
-const analysis = {
-  functions: Object.entries(settings.pid.functions).filter(([, name]) => name).map(([role, name]) => ({
-    name, parameters: settings.pid.arguments[role].map((name) => ({ name, required: name !== "heading", default: 0 })),
-  })),
-  constants: { KP_DRIVE: 14, CUSTOM_GAIN: 1 }, ports: ["F", "E", "C", "D"], source_ports: settings.pid.source_ports, startup_calls: ["run5"],
-};
-analysis.functions[0].parameters.push({ name: "heading_tolerance", required: false, default: 1 });
-const load = { settings, analysis, source: settings.pid.source };
-function inferredResult(name = "autoDrive", ready = true) {
-  const detected = clone(analysis);
-  detected.functions[0].name = name;
-  return {
-    ready, issues: ready ? [] : ["Mapping unresolved"], analysis: detected,
-    values: {
-      pid: { ...clone(settings.pid), functions: { ...settings.pid.functions, drive: name }, constants: {}, startup_calls: ["run5"], source_ports: { left: "B", right: "A", attachment_1: "C", attachment_2: "D" } },
-      calibration: { KP_DRIVE: 14 }, attachments: { att_max_deg: 1000 },
-    },
-  };
-}
-async function open(h, fixture = load) {
-  const opening = h.probe.openRobotSetup();
-  assert.equal(h.calls.at(-1).name, "setup");
-  h.calls.at(-1).resolve(clone(fixture));
-  await opening;
-  await settle();
-}
-async function completeSave(h, saving) {
-  await settle();
-  const write = h.writes().at(-1);
-  assert.ok(write, "Expected a setup write");
-  write.resolve({ settings: clone(write.body.values), changes: [] });
-  await saving;
-  assert.equal(h.probe.dialog.open, false);
-  return write.body;
-}
-function findButton(parent, label) {
-  const found = parent.descendants().find((node) => node.tagName === "button" && node.textContent === label);
-  assert.ok(found, `Missing button ${label}`);
-  return found;
-}
 
-for (const mode of ["Simple", "Advanced"]) {
-  test(`motor-only edits preserve explicit PID settings when saving ${mode}`, async () => {
-    const h = harness();
-    await open(h);
-    assert.equal(h.inferences().length, 0);
-    assert.deepEqual(Array.from(h.probe.ui.tabs.filter((tab) => !tab.hidden), (tab) => tab.querySelector(".setup-step-copy b").textContent), ["Your PID", "Your motors"]);
-    assert.equal(h.probe.ui.importButton.hidden, true);
-    assert.equal(h.probe.ui.next.disabled, false);
-    await h.edit("setup-port-left", "E", "change");
-    h.probe.switchMode(true);
-    assert.equal(h.snapshot().draft.calibration.KP_DRIVE, 77);
-    h.probe.switchMode(false);
-    if (mode === "Advanced") h.probe.switchMode(true);
-    h.probe.goTo(mode === "Advanced" ? 5 : 1);
-    const body = await completeSave(h, h.probe.saveProfile());
-    assert.notEqual(body.automatic, true, "The automatic endpoint would replace explicit PID settings");
-    assert.deepEqual(body.values.pid, settings.pid);
-    assert.equal(body.values.calibration.KP_DRIVE, 77);
-    assert.equal(body.values.attachments.att_max_deg, 600);
-    assert.deepEqual(body.values.startup, settings.startup);
-    assert.deepEqual(body.values.simulator, settings.simulator);
-    assert.equal(body.values.hub.left_port, "E");
-    assert.equal(body.values.hub.right_port, "F");
-    assert.equal(h.inferences().length, 0);
+test("setup asks only for motor ports: no PID source, upload, inference, or template calls", async () => {
+  assert.doesNotMatch(source, /pid_infer|pid_analyze|pid_template|robot_template|api\("setup"/, "setup must not call PID endpoints");
+  assert.doesNotMatch(source, /textarea|\.py\b/, "no PID paste or upload");
+  const h = harness();
+  await h.open(settings);
+  assert.equal(h.dialog().open, true);
+  for (const id of ["setup-port-left", "setup-port-right", "setup-port-att1", "setup-port-att2", "setup-invert-left", "setup-name-att1"]) assert.ok(h.find(id), id);
+  assert.equal(h.find("setup-port-left").value, "F"); assert.equal(h.find("setup-invert-right").checked, true);
+  assert.equal(h.find("setup-name-att1").value, "Claw");
+  assert.deepEqual(h.calls.map((call) => call.name), ["settings"]);
+});
+
+test("missing or invalid ports fall back to the default wiring and save immediately with no other step", async () => {
+  const h = harness();
+  await h.open({ hub: { left_port: "Z" }, attachments: {} });
+  assert.equal(h.find("setup-port-left").value, "F"); assert.equal(h.find("setup-port-att2").value, "D");
+  assert.equal(h.find("setup-save").disabled, false, "defaults are valid; nothing blocks saving");
+  const saving = h.find("setup-save").click(); await settle();
+  const write = h.calls.at(-1);
+  assert.equal(write.name, "settings");
+  assert.deepEqual(write.body.values, {
+    hub: { left_port: "F", left_inverted: false, right_port: "E", right_inverted: false },
+    attachments: { att1_port: "C", att1_inverted: false, att1_name: "Attachment 1", att2_port: "D", att2_inverted: false, att2_name: "Attachment 2" },
   });
-}
-
-test("unsaved Advanced mappings, tuning, original ports and startup survive Simple save", async () => {
-  const h = harness();
-  await open(h);
-  h.probe.switchMode(true);
-  await h.edit("setup-constant-KP_DRIVE", 83);
-  await h.edit("setup-constant-CUSTOM_GAIN", 9);
-  await h.edit("setup-function-attachment", "", "change");
-  await h.edit("setup-original-left", "A", "change");
-  await h.edit("setup-startup-1-position-4", 45);
-  const manual = h.snapshot().draft;
-  h.probe.switchMode(false);
-  await h.edit("setup-port-left", "B", "change");
-  h.probe.goTo(1);
-  const body = await completeSave(h, h.probe.saveProfile());
-  assert.notEqual(body.automatic, true);
-  assert.deepEqual(body.values.pid, manual.pid);
-  assert.equal(body.values.calibration.KP_DRIVE, 83);
-  assert.equal(body.values.startup.att1_position, 45);
-  assert.equal(body.values.hub.left_port, "B");
-  assert.equal(body.values.pid.source_ports.left, "A");
-  assert.equal(h.inferences().length, 0);
+  write.resolve({ settings: {}, changes: [] }); await saving; await settle();
+  assert.equal(h.dialog().open, false);
 });
 
-test("dirty import is transactional and imported settings survive mode switches and Simple save", async () => {
+test("choosing an occupied port swaps the two motors so wiring stays valid", async () => {
   const h = harness();
-  await open(h);
-  h.probe.switchMode(true);
-  await h.edit("setup-port-left", "A", "change");
-  const before = h.snapshot().draft;
-  const imported = clone(settings);
-  imported.pid.source = "# Imported PID";
-  imported.pid.name = "Imported team";
-  imported.calibration.KP_DRIVE = 99;
-  let reads = 0;
-  const file = { name: "team.robot.json", size: 100, text: async () => { reads++; return JSON.stringify(imported); } };
-  await h.probe.importProfile(file);
-  assert.equal(reads, 0);
-  await findButton(h.probe.ui.confirmation, "Keep editing").click();
-  assert.deepEqual(h.snapshot().draft, before);
-  await h.probe.importProfile(file);
-  await findButton(h.probe.ui.confirmation, "Replace draft").click();
-  await settle();
-  assert.equal(h.calls.at(-1).name, "pid_analyze");
-  h.calls.at(-1).resolve(clone(analysis));
-  await settle();
-  const committed = h.snapshot().draft;
-  await h.probe.importProfile({ name: "broken.json", size: 1, text: async () => "{" }, true);
-  assert.deepEqual(h.snapshot().draft, committed);
-  h.probe.switchMode(false);
-  await h.edit("setup-auto-source", imported.pid.source);
-  h.advance(300);
-  await h.edit("setup-port-left", "B", "change");
-  h.probe.switchMode(true);
-  h.probe.switchMode(false);
-  h.probe.goTo(1);
-  const body = await completeSave(h, h.probe.saveProfile());
-  assert.deepEqual(body.values.pid, imported.pid);
-  assert.equal(body.values.calibration.KP_DRIVE, 99);
-  assert.notEqual(body.automatic, true);
-  assert.equal(h.inferences().length, 0);
+  await h.open(settings);
+  await h.change("setup-port-left", "C");
+  assert.equal(h.find("setup-port-left").value, "C"); assert.equal(h.find("setup-port-att1").value, "F");
+  await h.find("setup-hubport-A").click();
+  assert.equal(h.find("setup-port-left").value, "A", "hub port click assigns the active motor");
+  await h.input("setup-name-att2", "  Lift  ");
+  await h.find("setup-invert-left").emit("change");
+  h.find("setup-invert-left").checked = true; await h.find("setup-invert-left").emit("change");
+  const saving = h.find("setup-save").click(); await settle();
+  const values = h.calls.at(-1).body.values;
+  assert.equal(values.hub.left_port, "A"); assert.equal(values.hub.left_inverted, true);
+  assert.equal(values.attachments.att1_port, "F"); assert.equal(values.attachments.att2_name, "Lift");
+  h.calls.at(-1).resolve({ settings: { hub: values.hub }, changes: ["hub.left_port: F -> A"] }); await saving; await settle();
+  assert.match(h.toasts.at(-1), /wheels A\/E/);
 });
 
-test("changed code remains automatic: debounce, stale replies, port edits and cached save", async () => {
+test("ports cannot be saved while connected, and a blank attachment name blocks saving", async () => {
+  const connected = harness({ status: "connected" });
+  await connected.open(settings);
+  await connected.find("setup-save").click(); await settle();
+  assert.equal(connected.calls.length, 1, "no write while connected");
   const h = harness();
-  await open(h);
-  await h.edit("setup-auto-source", "A");
-  h.advance(299);
-  assert.equal(h.inferences().length, 0);
-  assert.equal(h.probe.ui.next.disabled, true);
-  await h.edit("setup-auto-source", "B");
-  h.advance(299);
-  assert.equal(h.inferences().length, 0);
-  h.advance(1);
-  const b = h.inferences().at(-1);
-  await h.edit("setup-auto-source", "C");
-  b.resolve(inferredResult("staleB"));
-  await settle();
-  assert.equal(h.snapshot().inferred, null);
-  h.advance(300);
-  const c = h.inferences().at(-1);
-  await h.edit("setup-auto-source", "D");
-  h.advance(300);
-  const d = h.inferences().at(-1);
-  await h.edit("setup-port-left", "E", "change");
-  d.resolve(inferredResult("latestD"));
-  await settle();
-  c.reject(new Error("stale rejection"));
-  await settle();
-  assert.equal(h.snapshot().draft.pid.functions.drive, "latestD");
-  assert.equal(h.snapshot().draft.calibration.KP_DRIVE, 14);
-  assert.equal(h.snapshot().draft.pid.constants.CUSTOM_GAIN, undefined);
-  assert.equal(h.snapshot().draft.hub.left_port, "E");
-  assert.equal(h.snapshot().draft.hub.right_port, "F");
-  assert.equal(h.snapshot().draft.pid.source_ports.left, "B");
-  assert.deepEqual(h.snapshot().draft.startup, settings.startup);
-  assert.equal(h.probe.ui.next.disabled, false);
-  h.probe.switchMode(true);
-  h.probe.switchMode(false);
-  await h.edit("setup-auto-source", "D");
-  h.advance(300);
-  await h.probe.ui.next.click();
-  assert.equal(h.snapshot().step, 1);
-  const body = await completeSave(h, h.probe.saveProfile());
-  assert.equal(body.automatic, true);
-  assert.equal(body.values.pid.source, "D");
-  assert.equal(body.values.hub.left_port, "E");
-  assert.deepEqual(body.values.startup, settings.startup);
-  assert.equal(h.inferences().length, 3, "Mode switches, identical input and save must not rerun preview inference");
+  await h.open(settings);
+  await h.input("setup-name-att1", "   ");
+  await h.change("setup-port-right", "E");
+  assert.equal(h.find("setup-save").disabled, true);
+  await h.find("setup-save").click(); await settle();
+  assert.equal(h.calls.length, 1);
 });
 
-test("reverting an in-flight source edit restores configured readiness and ignores the old result", async () => {
+test("a failed save keeps the dialog and draft; a stale load after reopen is ignored", async () => {
   const h = harness();
-  await open(h);
-  await h.edit("setup-auto-source", "# Temporary edit");
-  h.advance(300);
-  const pending = h.inferences().at(-1);
-  await h.edit("setup-auto-source", settings.pid.source);
-  h.advance(300);
-  pending.resolve(inferredResult("stale"));
-  await settle();
-  assert.equal(h.inferences().length, 1);
-  assert.equal(h.snapshot().draft.pid.functions.drive, "customDrive");
-  assert.equal(h.snapshot().draft.calibration.KP_DRIVE, 77);
-  assert.equal(h.probe.ui.next.disabled, false);
-});
-
-test("Advanced source edits infer only if they have not been manually inspected", async () => {
-  const h = harness();
-  await open(h);
-  h.probe.switchMode(true);
-  await h.edit("setup-source", "# Changed in Advanced");
-  h.probe.switchMode(false);
-  assert.equal(h.inferences().length, 1);
-  h.inferences().at(-1).resolve(inferredResult());
-  await settle();
-  h.probe.switchMode(true);
-  await h.edit("setup-source", "# Manually configured new PID");
-  const inspecting = findButton(h.probe.ui.panels[0], "Inspect source →").click();
-  h.calls.at(-1).resolve(clone(analysis));
-  await inspecting;
-  await h.edit("setup-constant-KP_DRIVE", 88);
-  h.probe.switchMode(false);
-  assert.equal(h.inferences().length, 1);
-  assert.equal(h.snapshot().draft.calibration.KP_DRIVE, 88);
-  assert.equal(h.probe.ui.next.disabled, false);
-});
-
-test("restoring configured source after a rejected inference keeps its mappings and gains", async () => {
-  const h = harness();
-  await open(h);
-  await h.edit("setup-auto-source", "# Rejected edit");
-  h.advance(300);
-  h.inferences().at(-1).reject(new Error("Inspection unavailable"));
-  await settle();
-  assert.equal(h.probe.ui.next.disabled, true);
-  await h.edit("setup-auto-source", settings.pid.source);
-  h.advance(300);
-  assert.equal(h.inferences().length, 1);
-  assert.deepEqual(h.snapshot().draft.pid.functions, settings.pid.functions);
-  assert.equal(h.snapshot().draft.calibration.KP_DRIVE, 77);
-  assert.equal(h.probe.ui.next.disabled, false);
-});
-
-test("failed inference cannot save; setup rejection retains drafts and retry blocks duplicate writes", async () => {
-  const h = harness();
-  await open(h);
-  await h.edit("setup-auto-source", "# Bad PID");
-  h.advance(300);
-  h.inferences().at(-1).resolve(inferredResult("bad", false));
-  await settle();
-  h.probe.goTo(1);
-  assert.equal(h.probe.ui.save.disabled, true);
-  await h.probe.ui.save.click();
-  assert.equal(h.writes().length, 0);
-  await h.edit("setup-auto-source", "# Valid PID");
-  h.advance(300);
-  h.inferences().at(-1).resolve(inferredResult());
-  await settle();
-  const saving = h.probe.saveProfile();
-  await h.probe.saveProfile();
-  await settle();
-  assert.equal(h.writes().length, 1);
-  h.writes()[0].reject(new Error("Disconnect before changing motor assignments or PID"));
-  await saving;
-  assert.equal(h.probe.dialog.open, true);
-  assert.equal(h.snapshot().busy, false);
-  assert.ok(h.snapshot().revision > 0);
-  assert.equal(h.probe.ui.save.disabled, false);
-  await completeSave(h, h.probe.saveProfile());
-  assert.equal(h.writes().length, 2);
-  assert.equal(h.inferences().length, 2);
-});
-
-test("load retry and discard/reopen remain isolated from queued close and old inference", async () => {
-  const h = harness();
-  const opening = h.probe.openRobotSetup();
-  h.calls.at(-1).reject(new Error("load failed"));
-  await opening;
-  await findButton(h.probe.ui.message, "Retry loading").click();
-  const retry = h.calls.at(-1);
-  await h.flushClose();
-  retry.resolve(clone(load));
-  await settle();
-  await h.edit("setup-auto-source", "# Old draft");
-  h.advance(300);
-  const old = h.inferences().at(-1);
-  h.probe.requestClose();
-  await findButton(h.probe.ui.confirmation, "Discard changes").click();
-  const reopened = h.probe.openRobotSetup();
-  const fresh = h.calls.at(-1);
-  await h.flushClose();
-  old.resolve(inferredResult("stale"));
-  fresh.resolve(clone(load));
-  await reopened;
-  await settle();
-  assert.equal(h.snapshot().loaded, true);
-  assert.equal(h.snapshot().busy, false);
-  assert.equal(h.snapshot().revision, 0);
-  assert.deepEqual(h.snapshot().draft.pid, settings.pid);
-  assert.equal(h.probe.ui.next.disabled, false);
-});
-
-for (const parameter of ["heading_tolerance", "headingTolerance", "target_heading", "speed_limit"]) {
-  test(`optional ${parameter} keeps its default and following defaults instead of duplicating tokens`, async () => {
-    const fixture = clone(load);
-    fixture.analysis.functions[0].parameters[3].name = parameter;
-    fixture.analysis.functions[0].parameters.push({ name: "timeout", required: false, default: 5000 });
-    const h = harness();
-    await open(h, fixture);
-    h.probe.switchMode(true);
-    await h.edit("setup-function-drive", "customDrive", "change");
-    assert.deepEqual(h.snapshot().draft.pid.arguments.drive, ["distance", "speed", "heading", "", ""]);
-    assert.deepEqual(clone(h.probe.validate()), []);
-    assert.deepEqual(clone(h.probe.profileValues()).pid.arguments.drive, ["distance", "speed", "heading"]);
-  });
-}
-
-test("a tolerance is not inferred as heading even when heading is absent; required duplicates stay invalid", async () => {
-  const fixture = clone(load);
-  fixture.settings.pid.arguments.drive = ["distance", "speed"];
-  fixture.analysis.functions[0].parameters.splice(2, 1);
-  const h = harness();
-  await open(h, fixture);
-  h.probe.switchMode(true);
-  await h.edit("setup-function-drive", "customDrive", "change");
-  assert.deepEqual(h.snapshot().draft.pid.arguments.drive, ["distance", "speed", ""]);
-  assert.deepEqual(clone(h.probe.validate()), []);
-
-  const required = clone(load);
-  required.analysis.functions[0].parameters[3] = { name: "target_heading", required: true };
-  const r = harness();
-  await open(r, required);
-  r.probe.switchMode(true);
-  await r.edit("setup-function-drive", "customDrive", "change");
-  assert.ok(r.probe.validate().some((issue) => issue.text.includes("required parameter target_heading")));
+  await h.open(settings);
+  await h.change("setup-port-right", "B");
+  const saving = h.find("setup-save").click(); await settle();
+  h.calls.at(-1).reject(new Error("Disconnect before changing ports")); await saving; await settle();
+  assert.equal(h.dialog().open, true); assert.equal(h.find("setup-port-right").value, "B");
+  // Discard and reopen: an old in-flight load must not overwrite the new session.
+  h.dialog().handlers.cancel[0]({ preventDefault() {} });
+  assert.equal(h.confirms.length, 1, "unsaved port changes ask before closing");
+  const first = h.context.window.openRobotSetup(); const old = h.calls.at(-1);
+  h.dialog().close();
+  const second = h.context.window.openRobotSetup(); const fresh = h.calls.at(-1);
+  fresh.resolve(clone(settings)); await second; await settle();
+  old.resolve({ hub: { left_port: "A", right_port: "B" }, attachments: {} }); await first; await settle();
+  assert.equal(h.find("setup-port-left").value, "F");
 });

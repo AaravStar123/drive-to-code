@@ -1,5 +1,4 @@
 """Two isolated, offline route-geometry pre-push regressions."""
-from pathlib import Path
 
 import pytest
 
@@ -21,7 +20,6 @@ def snapshot(route):
 
 def test_edited_heading_endpoints_and_controller_insertion(tmp_path):
     settings = Settings(tmp_path / "config.json")
-    settings.data["pid_file"] = str(Path(__file__).resolve().parents[2] / "hub/robot_pid.py")
     controller = Controller(settings)
     controller.autosave_enabled = False
     route = controller.route
@@ -49,31 +47,40 @@ def test_edited_heading_endpoints_and_controller_insertion(tmp_path):
     assert controller.robot is None
 
 
-def test_arc_geometry_rejection_is_atomic_and_conversion_honors_plan():
+def test_edited_arc_conversion_uses_planned_geometry_and_rejection_is_atomic():
+    # B013 (Squad 1): edited/inserted arcs convert from their planned geometry
+    # instead of being refused; the converted moves are marked unmeasured and
+    # one undo restores the arc exactly.
     for changes in ({"target_heading": 45}, {"distance_cm": 80},
                     {"right_cm": 10}, {"type": "arc_fwd_left"}):
         route = Route()
         route.add(measured_arc())
         route.update(0, changes)
         before = snapshot(route)
-        with pytest.raises(ValueError, match="geometry"):
-            route.convert_arc(0)
-        assert snapshot(route) == before
-        assert route.undo() and route.movements[0].pose_valid
-    for operation in ("insert", "upstream_edit", "zero_chord"):
+        assert route.convert_arc(0) >= 1
+        assert not any(m.pose_valid for m in route.movements)
+        assert route.undo() and snapshot(route)[0] == before[0]
+    for operation in ("insert", "upstream_edit"):
         route = Route()
         route.add(Movement(type="forward", distance_cm=10))
-        route.add(measured_arc(end_xy=[0, 0]) if operation == "zero_chord" else measured_arc())
+        route.add(measured_arc())
         index = 1
         if operation == "insert":
             route.insert(1, Movement(type="forward", distance_cm=1))
             index = 2
-        elif operation == "upstream_edit":
+        else:
             route.update(0, {"target_heading": 30})
-        before = snapshot(route)
-        with pytest.raises(ValueError, match="geometry|chord"):
-            route.convert_arc(index)
-        assert snapshot(route) == before
+        before = route.to_json()
+        assert route.convert_arc(index) >= 1
+        assert route.undo() and route.to_json() == before
+    # A measured arc with no chord is still refused without touching history.
+    route = Route()
+    route.add(Movement(type="forward", distance_cm=10))
+    route.add(measured_arc(end_xy=[0, 0]))
+    before = snapshot(route)
+    with pytest.raises(ValueError, match="chord"):
+        route.convert_arc(1)
+    assert snapshot(route) == before
     for reverse in (False, True):
         route = Route()
         route.add(measured_arc(type="arc_rev_left" if reverse else "arc_fwd_right",

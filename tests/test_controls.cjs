@@ -104,7 +104,12 @@ for (const [mod, code] of [["meta", "MetaLeft"], ["ctrl", "ControlLeft"], ["alt"
     r.down(code, mods); r.down("KeyW", mods); r.down("KeyR", mods);
     assert.deepEqual(r.active(), ["drive_reverse"]); assert.deepEqual(r.presses, ["redo"]);
     r.up(code);
-    assert.deepEqual(r.active(), ["drive_forward"]); assert.deepEqual(r.presses, ["redo", "record_toggle"]);
+    if (mod === "meta") {
+      // macOS drops keyups released under Command, so Command release forgets letters (fail-safe stop).
+      assert.deepEqual(r.active(), []); assert.deepEqual(r.presses, ["redo"]);
+      r.down("KeyW"); r.down("KeyR");
+      assert.deepEqual(r.active(), ["drive_forward"]); assert.deepEqual(r.presses, ["redo", "record_toggle"]);
+    } else { assert.deepEqual(r.active(), ["drive_forward"]); assert.deepEqual(r.presses, ["redo", "record_toggle"]); }
     r.down(code, mods);
     assert.deepEqual(r.active(), ["drive_reverse"]); assert.deepEqual(r.presses, ["redo", "record_toggle", "redo"]);
   });
@@ -575,18 +580,21 @@ test("WEB-06: imported ports, labels, encoder strings, and notes stay in text no
   assert.equal(r.$("edRecorded").children[0].textContent, `\n${payload}`);
 });
 
-test("WEB-07: quoted settings use DOM values and mismatches use text", async () => {
+test("WEB-07: quoted settings use DOM values, labels are text, and no PID information is shown", async () => {
   const r = appRig({ acceptSettings: (value) => value });
   r.run(appSource.slice(appSource.indexOf("const SETTINGS_LAYOUT ="), appSource.indexOf('$("btnSettings").onclick')));
   r.run(functionSource("esc")); r.run(functionSource("loadSettings"));
-  const settings = { _pid_ok: true, _pid_path: "test", _mismatch: { DEG_PER_CM: ['<img src=x onerror="bad()">'] } };
-  for (const section of r.run("Object.keys(SETTINGS_LAYOUT)")) settings[section] = {};
-  settings.attachments.att1_name = 'My "claw" <tool>';
+  const settings = { _pid_ok: true, _pid_path: "hub/robot_pid.py", _mismatch: { DEG_PER_CM: ['<img src=x onerror="bad()">'] },
+    calibration: { DEG_PER_CM: 18.95, KP_DRIVE: 14 }, codegen: { function_name: 'My "claw" <tool>' } };
   const loading = r.run("loadSettings()"); r.requests[0].resolve(settings); await loading;
-  const attachment = r.$("settingsForm").children[2].children[0], input = attachment.children[0];
-  assert.equal(input.value, 'My "claw" <tool>'); assert.equal(input.innerHTML, ""); assert.equal(attachment.innerHTML, "");
-  const mismatch = r.$("settingsForm").children[0].children[0].children[1];
-  assert.match(mismatch.textContent, /<img/); assert.equal(mismatch.innerHTML, "");
+  const form = r.$("settingsForm");
+  assert.equal(form.children.length, 2, "sections missing from the server are skipped instead of crashing");
+  const [wheels, codegen] = form.children;
+  assert.equal(wheels.children[0].textContent, "Wheels");
+  assert.equal(wheels.children.length, 2, "PID gains such as KP_DRIVE are not offered");
+  const label = codegen.children[1], input = label.children[1];
+  assert.equal(input.value, 'My "claw" <tool>'); assert.equal(input.innerHTML, ""); assert.equal(label.innerHTML, "");
+  assert.doesNotMatch(appSource, /settings_from_pid|pidInfo|_pid_path|_mismatch/);
 });
 
 test("WEB-10: malformed coordinates and a throwing canvas frame cannot kill animation", () => {
@@ -638,4 +646,15 @@ test("WEB-13: preference requests carry captured values and serialize writes", a
   r.requests[0].resolve({ ok: true }); await first; await flush();
   assert.equal(r.requests[1].body.arc_ratio, 0.3); assert.equal(r.requests[1].body.attachment_speed, 25);
   r.requests[1].reject(new Error("disk full")); await second; assert.match(r.notices.at(-1)[0], /Could not save drive preferences.*disk full/);
+});
+
+test("macOS Command swallowing W's keyup cannot resume driving when Command is released", () => {
+  const r = rig();
+  r.down("KeyW"); assert.deepEqual(r.active(), ["drive_forward"]);
+  r.down("MetaLeft", { metaKey: true }); assert.deepEqual(r.active(), [], "Command pauses the plain drive binding");
+  // The browser never delivers keyup for W while Command is held.
+  r.up("MetaLeft"); assert.deepEqual(r.active(), [], "a missing keyup must not leave the robot driving");
+  r.down("KeyW", { repeat: true }); assert.deepEqual(r.active(), [], "auto-repeat is not a fresh press");
+  r.up("KeyW"); r.down("KeyW"); assert.deepEqual(r.active(), ["drive_forward"], "a fresh press drives again");
+  r.up("KeyW"); assert.deepEqual(r.active(), []);
 });

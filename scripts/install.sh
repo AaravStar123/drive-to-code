@@ -30,5 +30,15 @@ fi
 if [[ "$(uname -s)" == "Darwin" ]]; then
   .venv/bin/python scripts/macos_launcher.py --build-only
 fi
-.venv/bin/python -m pytest -q
-echo "Installation and self-tests complete. Start with: ./scripts/run.sh"
+echo "Checking this computer's setup ..."
+.venv/bin/python launcher.py --check
+echo "Running the self-tests (simulator only, no robot needed) ..."
+if ! .venv/bin/python -m pytest -q -p no:cacheprovider; then
+  echo "Self-tests failed. Review the errors above; the app was installed but may not work correctly." >&2
+  exit 1
+fi
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  echo "Installation complete. Start the app by double-clicking scripts/Launch.command"
+else
+  echo "Installation complete. Start the app with: ./scripts/run.sh"
+fi

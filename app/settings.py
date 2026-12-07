@@ -1,7 +1,6 @@
-"""Application settings (config.json) and reading constants from your PID file."""
+"""Application settings (config.json): robot wiring, calibration and app preferences."""
 from __future__ import annotations
 
-import ast
 import copy
 import json
 import keyword
@@ -11,24 +10,22 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from .pid_profile import DEFAULT_PID, validate_profile
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
 
-CALIBRATION_KEYS = [
-    "DEG_PER_CM", "MAX_DRIVE_PCT", "MAX_DEG", "KP_DRIVE", "KI_DRIVE", "KD_DRIVE",
-    "KP_TURN", "KP_SINGLE", "MIN_TURN_DEG", "TURN_TOLERANCE",
-]
+CALIBRATION_KEYS = ["DEG_PER_CM", "MAX_DRIVE_PCT", "MAX_DEG"]
+
+# Settings from the retired user-PID workflow. Older config.json files (and
+# older UI payloads) may still contain them; they are ignored, never an error.
+RETIRED_TOP_LEVEL = ("pid_file", "pid")
+RETIRED_CALIBRATION = ("KP_DRIVE", "KI_DRIVE", "KD_DRIVE", "KP_TURN", "KP_SINGLE",
+                       "MIN_TURN_DEG", "TURN_TOLERANCE")
 
 DEFAULTS: dict = {
     "calibration": {
         "DEG_PER_CM": 18.95, "MAX_DRIVE_PCT": 40, "MAX_DEG": 1100,
-        "KP_DRIVE": 14, "KI_DRIVE": 0, "KD_DRIVE": 1,
-        "KP_TURN": 12, "KP_SINGLE": 10, "MIN_TURN_DEG": 50, "TURN_TOLERANCE": 1,
     },
-    "pid_file": "hub/robot_pid.py",
-    "pid": copy.deepcopy(DEFAULT_PID),
     "hub": {
         "left_port": "F", "right_port": "E",
         "left_inverted": False, "right_inverted": False,
@@ -83,10 +80,6 @@ LIMITS = {
     ("calibration", "DEG_PER_CM"): (1.0, 200.0),
     ("calibration", "MAX_DRIVE_PCT"): (1, 100),
     ("calibration", "MAX_DEG"): (100, 1100),
-    ("calibration", "KP_DRIVE"): (0, 200), ("calibration", "KI_DRIVE"): (0, 200),
-    ("calibration", "KD_DRIVE"): (0, 200), ("calibration", "KP_TURN"): (0, 200),
-    ("calibration", "KP_SINGLE"): (0, 200), ("calibration", "MIN_TURN_DEG"): (0, 1100),
-    ("calibration", "TURN_TOLERANCE"): (0.1, 20),
     ("hub", "receiver_slot"): (0, 19), ("hub", "run_slot"): (0, 19),
     ("hub", "watchdog_ms"): (150, 2000), ("hub", "telemetry_ms"): (20, 500),
     ("driving", "default_speed"): (1, 100), ("driving", "accel"): (100, 10000),
@@ -120,6 +113,17 @@ INTEGER_FIELDS = {
 # hub.receiver.main checks the watchdog and processes queued commands/telemetry
 # before yielding for 10 ms. Reserve one nominal receiver poll in timer budgets.
 RECEIVER_POLL_MS = 10
+
+
+def _drop_retired(values):
+    """Copy of a settings payload without retired user-PID keys."""
+    if not isinstance(values, dict):
+        return values
+    values = {k: v for k, v in values.items() if k not in RETIRED_TOP_LEVEL}
+    if isinstance(values.get("calibration"), dict):
+        values["calibration"] = {k: v for k, v in values["calibration"].items()
+                                 if k not in RETIRED_CALIBRATION}
+    return values
 
 
 def _merge(base: dict, override: dict) -> dict:
@@ -156,10 +160,7 @@ def _changes(old: dict, new: dict, prefix: str = "") -> list[str]:
         if isinstance(value, dict) and isinstance(before, dict):
             changes.extend(_changes(before, value, path))
         elif value != before:
-            if path == "pid.source":
-                changes.append(f"pid.source: updated ({len(value)} characters)")
-            else:
-                changes.append(f"{path}: {before} -> {value}")
+            changes.append(f"{path}: {before} -> {value}")
     return changes
 
 
@@ -169,25 +170,7 @@ def _validate(candidate: dict) -> dict:
     if unknown:
         raise ValueError(f"Unknown settings: {', '.join(sorted(unknown))}")
     result = copy.deepcopy(candidate)
-    path = result["pid_file"]
-    if not isinstance(path, str) or not path.strip() or "\x00" in path or len(path) > 4096:
-        raise ValueError("pid_file must be a valid file path")
-    result["pid_file"] = path.strip()
-    result["pid"] = validate_profile(result["pid"])
-    # Recognized calibration names have one effective value for manual driving,
-    # recording, simulation, and export, even when imported as custom overrides.
-    for name in list(result["pid"]["constants"]):
-        if name in CALIBRATION_KEYS:
-            if not isinstance(result.get("calibration"), dict):
-                raise ValueError("calibration must be an object")
-            result["calibration"][name] = result["pid"]["constants"].pop(name)
-        elif name == "ATT_MAX_DEG":
-            if not isinstance(result.get("attachments"), dict):
-                raise ValueError("attachments must be an object")
-            result["attachments"]["att_max_deg"] = result["pid"]["constants"].pop(name)
     for section, schema in DEFAULTS.items():
-        if section in ("pid_file", "pid"):
-            continue
         values = result[section]
         if not isinstance(values, dict):
             raise ValueError(f"{section} must be an object")
@@ -257,6 +240,15 @@ def _validate(candidate: dict) -> dict:
     return result
 
 
+class SettingsError(ValueError):
+    """config.json could not be read or failed validation; ``path`` names the file."""
+
+    def __init__(self, path: Path, problem: str):
+        super().__init__(f"Invalid settings in {path}: {problem}")
+        self.path = Path(path)
+        self.problem = problem
+
+
 class Settings:
     def __init__(self, path: Path = CONFIG_PATH):
         self.path = Path(path)
@@ -264,9 +256,9 @@ class Settings:
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf8"))
-                self.data = _validate(_merge(DEFAULTS, raw))
-            except (ValueError, TypeError, KeyError) as exc:
-                raise ValueError(f"Invalid settings in {self.path}: {exc}") from exc
+                self.data = _validate(_merge(DEFAULTS, _drop_retired(raw)))
+            except (ValueError, TypeError, KeyError, OSError) as exc:
+                raise SettingsError(self.path, str(exc)) from exc
 
     # convenience accessors
     @property
@@ -276,16 +268,11 @@ class Settings:
     def section(self, name: str) -> dict:
         return self.data[name]
 
-    @property
-    def pid_path(self) -> Path:
-        p = Path(self.data["pid_file"])
-        return p if p.is_absolute() else ROOT / p
-
     def max_speed_pct(self) -> float:
         return float(self.cal["MAX_DRIVE_PCT"])
 
     def pct_to_dps(self, pct: float) -> int:
-        """Same conversion as your gyroDrive: MAX_DEG * speed / 100."""
+        """Same conversion as generated programs: MAX_DEG * speed / 100."""
         return int(self.cal["MAX_DEG"] * pct / 100)
 
     def to_dict(self) -> dict:
@@ -296,11 +283,7 @@ class Settings:
 
         Nothing is changed silently: every change is reported back.
         """
-        candidate = _merge(self.data, new)
-        if isinstance(new.get("pid"), dict) and "constants" in new["pid"]:
-            # Constants are the complete override map, not a merge patch. An
-            # empty map must really clear tuning from the preceding PID source.
-            candidate["pid"]["constants"] = copy.deepcopy(new["pid"]["constants"])
+        candidate = _merge(self.data, _drop_retired(new))
         candidate = _validate(candidate)
         changes = _changes(self.data, candidate)
         _commit(self.data, candidate)
@@ -320,32 +303,3 @@ class Settings:
             os.replace(temporary, self.path)
         finally:
             Path(temporary).unlink(missing_ok=True)
-
-
-def read_pid_constants(source: str) -> dict:
-    """Read finite top-level NAME = number assignments without executing source."""
-    values = {}
-    tree = ast.parse(source)
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            try:
-                v = ast.literal_eval(node.value)
-                # isfinite converts integers to float and can overflow even
-                # when literal_eval successfully reads a valid Python integer.
-                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                    values[node.targets[0].id] = v
-            except Exception:
-                continue
-    return values
-
-
-def calibration_mismatches(settings: Settings, pid_source: str) -> dict:
-    """{name: (pid_file_value, app_value)} for calibration values that differ."""
-    pid = read_pid_constants(pid_source)
-    out = {}
-    for k in CALIBRATION_KEYS:
-        if k in pid and float(pid[k]) != float(settings.cal[k]):
-            out[k] = (pid[k], settings.cal[k])
-    if "ATT_MAX_DEG" in pid and pid["ATT_MAX_DEG"] != settings.section("attachments")["att_max_deg"]:
-        out["ATT_MAX_DEG"] = (pid["ATT_MAX_DEG"], settings.section("attachments")["att_max_deg"])
-    return out

@@ -199,7 +199,7 @@ def test_learned_odometry_reproduces_virtual_reversal(settings):
     assert odo.y == pytest.approx(hub.physics.y, abs=.06)
 
 
-def test_virtual_attachment_reversal_replays_both_targets(settings, pid_source):
+def test_virtual_attachment_reversal_replays_both_targets(settings):
     from app.code_generator import build_program
     from app.spike_sim_runtime import simulate_program
 
@@ -215,7 +215,7 @@ def test_virtual_attachment_reversal_replays_both_targets(settings, pid_source):
     extend, retract = route.movements[1:]
     assert extend.encoder["att_delta"] > 0 > retract.encoder["att_delta"]
     assert retract.position == pytest.approx(hub.physics.raw_position(2), abs=2)
-    program = build_program(pid_source, route, settings).text
+    program = build_program(route, settings).text
     result = simulate_program(program + "\nprint(motor.relative_position(port.C))\n", settings)
     assert result["status"] == "finished", result["error"]
     assert int(result["console"][-1]) == pytest.approx(retract.position, abs=3)
@@ -312,23 +312,54 @@ def arc():
                     encoder={"left_delta": 400, "right_delta": 200})
 
 
-def test_arc_conversion_rejects_unmeasured_and_invalidated_geometry_atomically():
+def test_arc_conversion_uses_planned_geometry_when_measurement_is_invalid():
+    # B013: an inserted arc has no measured pose; convert its planned geometry.
     route = Route()
-    route.insert(0, Movement(type="arc_fwd_right", distance_cm=10, right_cm=4))
-    before = route.to_json(), route.rev
-    with pytest.raises(ValueError, match="geometry"):
-        route.convert_arc(0)
-    assert (route.to_json(), route.rev) == before
+    route.insert(0, Movement(type="arc_fwd_right", distance_cm=10, right_cm=4, target_heading=90))
+    assert route.convert_arc(0) == 3
+    first, chord, last = route.movements
+    assert (first.type, chord.type, last.type) == ("pivot_right", "forward", "pivot_right")
+    assert first.target_heading == chord.target_heading == 45
+    # Centre path 7 cm sweeping 90 degrees: chord = 7 * sin(45deg) / (pi / 4).
+    assert chord.distance_cm == round(7 * math.sin(math.pi / 4) / (math.pi / 4), 1)
+    assert last.target_heading == 90 and route.planned_end_heading == 90
+    assert not any(m.pose_valid for m in route.movements)
+    # An edited recorded arc honours its edited target/distances, not stale telemetry.
     route = Route()
     route.add(arc())
     route.update(0, {"target_heading": 45, "distance_cm": 80})
-    before = route.to_json(), route.rev
-    with pytest.raises(ValueError, match="geometry"):
-        route.convert_arc(0)
-    assert (route.to_json(), route.rev) == before
+    assert route.convert_arc(0) == 3
+    assert route.movements[-1].target_heading == 45
+    assert route.movements[1].distance_cm == round(50 * math.sin(math.pi / 8) / (math.pi / 8), 1)
+    assert route.undo() and route.movements[0].distance_cm == 80
     route.undo()
     route.update(0, {"notes": "annotated"})
     assert route.convert_arc(0) == 3
+    # Measured geometry is still used while valid: chord of (0,0)->(20,20).
+    assert route.movements[1].distance_cm == round(math.hypot(20, 20), 1)
+
+
+@pytest.mark.parametrize("kind", ["arc_fwd_left", "arc_fwd_right", "arc_rev_left", "arc_rev_right"])
+def test_planned_arc_conversion_matches_simulated_arc_end_pose(settings, kind):
+    from app.code_generator import build_program
+    from app.spike_sim_runtime import simulate_program
+    settings.section("startup").update(att1_mode="none", att2_mode="none")
+    settings.section("codegen")["settle_ms"] = 400  # K002: let each movement stop before the next
+    left, right = (8, 20) if "left" in kind else (20, 8)
+    sweep = -60 if "left" in kind else 60
+    if kind.startswith("arc_rev"):
+        sweep = -sweep
+    original = Route()
+    original.insert(0, Movement(type=kind, distance_cm=left, right_cm=right, target_heading=sweep, speed=25))
+    converted = copy.deepcopy(original)
+    converted.convert_arc(0)
+    finals = [simulate_program(build_program(r, settings).text, settings)["final"]
+              for r in (original, converted)]
+    assert all(simulate_program(build_program(r, settings).text, settings)["status"]
+               == "finished" for r in (original, converted))
+    (x1, y1, h1), (x2, y2, h2) = finals
+    assert math.hypot(x1 - x2, y1 - y2) < 2.5
+    assert abs(((h1 - h2) + 180) % 360 - 180) < 3
 
 
 def test_planned_heading_changes_without_overwriting_recorded_telemetry():
@@ -372,8 +403,9 @@ def test_reordering_invalidates_absolute_pose_but_updates_planned_heading():
     route.add(arc())
     route.move(1, 0)
     assert route.planned_end_heading == 90 and route.planned_end_xy is None
-    with pytest.raises(ValueError, match="geometry"):
-        route.convert_arc(0)
+    # The moved arc now starts at the planned heading 0, not its recorded start.
+    assert route.convert_arc(0) == 3
+    assert route.movements[0].start_heading == 0 and route.movements[2].target_heading == 90
 
 
 def test_calibration_keeps_field_provenance_and_rebases_undo_redo():

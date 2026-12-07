@@ -95,12 +95,23 @@ const controls = Controls.createBrowser({
       if (button && !button.disabled && !button.closest(".hidden") && button.getClientRects().length) button.click();
     }
   },
-  onRelease(reason) { send({ type: "actions", actions: [] }); send({ type: "focus_lost", reason }); renderPad(); },
+  onRelease(reason) { for (const message of releaseMessages(reason)) send(message); renderPad(); },
   onProfileChange() { renderControlLabels(); if (state.status.estop) renderStatus(); },
 });
 window.driveControls = controls;
+// Releases caused by the server's own state change (for example "preparing recording")
+// only clear held actions. Sending focus_lost there would stop the robot again and
+// cancel the server work that caused the change, so recording could never start.
+const SERVER_STATE_RELEASES = new Set(["robot state changed", "websocket opened", "websocket lost"]);
+function releaseMessages(reason) {
+  const messages = [{ type: "actions", actions: [] }];
+  if (!SERVER_STATE_RELEASES.has(reason)) messages.push({ type: "focus_lost", reason });
+  return messages;
+}
 function releaseAll(reason) { controls.releaseAll(reason); }
 window.addEventListener("beforeunload", () => send({ type: "stop" }));
+// Mobile Safari and back/forward-cache navigations may skip beforeunload.
+window.addEventListener("pagehide", () => { releaseAll("page hidden"); send({ type: "stop" }); });
 setInterval(() => { if (controls.active.size) send({ type: "actions", actions: [...controls.active] }); }, 100);
 
 const LEGACY_PAD_ACTIONS = { w: "drive_forward", s: "drive_reverse", a: "turn_left", d: "turn_right", shift: "precision", q: "attachment_1_reverse", e: "attachment_1_forward", z: "attachment_2_reverse", x: "attachment_2_forward" };
@@ -205,7 +216,7 @@ $("btnRedo").onclick = () => routeOp("redo");
 
 // ------------------------------------------------------------- status
 function setBanner(kind, text) { const b = $("banner"); b.className = `banner banner-${kind}`; b.textContent = text; b.classList.toggle("hidden", !text); }
-let wasRecording = false;
+let wasRecording = false, wasShowingRecording = false;
 function renderStatus() {
   const s = state.status;
   if (s.recording && !wasRecording) state.trail = [];
@@ -249,6 +260,10 @@ function renderStatus() {
   else if (s.mode === "real") setBanner("ok", "Connected to the real robot. Test with the wheels lifted first. Release keys to stop.");
   else if (s.status === "connecting") setBanner("warn", "Connecting…");
   else setBanner("warn", "Not connected. Driving controls are disabled until you connect to the simulator or your robot.");
+  const hint = $("fieldHint"); if (hint) hint.classList.toggle("hidden", s.status === "connected" || s.status === "link_lost" || s.status === "connecting" || !!state.preview);
+  if (s.recording && !wasShowingRecording) setWorkTab("route");
+  wasShowingRecording = !!s.recording;
+  renderFlow();
 }
 
 // ------------------------------------------------------------- telemetry
@@ -317,10 +332,13 @@ function renderRoute() {
   renderEditor();
   renderWarnings(r.warnings || []);
   if (state.tab === "route") showCode(routeLoading ? "# Waiting for the new route…" : r.code);
+  if (typeof renderFlow === "function") renderFlow();
 }
 
 function renderWarnings(list) {
   $("warnings").innerHTML = list.map((w) => `<div class="${/NOT in the code|spin|will turn/.test(w) ? "bad" : ""}">⚠ ${esc(w)}</div>`).join("");
+  const count = $("warnCount");
+  if (count) { count.textContent = String(list.length); count.classList.toggle("hidden", !list.length); }
 }
 
 const EDITOR_FIELDS = ["edType", "edDist", "edRight", "edPort", "edPos", "edHeading", "edSpeed", "edSlow", "edNotes"];
@@ -361,13 +379,17 @@ function renderEditor() {
   $("edRecorded").textContent = (m.type === "attachment"
       ? `recorded: ${e.att_start ?? "?"}° → ${e.att_end ?? "?"}°, ${fmt(m.duration_s, 2)} s`
       : `recorded: heading ${fmt(m.start_heading)}° → ${fmt(m.end_heading)}°, ${fmt(m.duration_s, 2)} s` +
-        (e.left_delta != null ? `\nport F ${e.left_start} → ${e.left_end} (Δ ${e.left_delta}) · port E Δ ${e.right_delta}` : ""));
+        (e.left_delta != null ? `\nleft port ${drivePort("left")} ${e.left_start} → ${e.left_end} (Δ ${e.left_delta}) · right port ${drivePort("right")} Δ ${e.right_delta}` : ""));
   $("edRecorded").style.whiteSpace = "pre-wrap";
   if (m.notes) { const note = document.createElement("span"); note.className = "note"; note.textContent = `\n${m.notes}`; $("edRecorded").append(note); }
   $("edConvert").classList.toggle("hidden", !String(m.type).startsWith("arc"));
   const draft = state.drafts.get(editorIdentity);
   if (draft) for (const [id, value] of Object.entries(draft.values)) { if ($(id).type === "checkbox") $(id).checked = value; else $(id).value = value; }
   showEditorFields($("edType").value); renderDraftMarker();
+}
+function drivePort(side) {
+  const port = state.settings?.hub?.[`${side}_port`];
+  return typeof port === "string" && /^[A-F]$/.test(port) ? port : side === "left" ? "F" : "E";
 }
 function showEditorFields(type) {
   const arc = type.startsWith("arc"), att = type === "attachment", pivot = type.startsWith("pivot"), straight = type === "forward" || type === "reverse";
@@ -431,8 +453,8 @@ function highlight(code) {
   return code.split("\n").map((line) => {
     const h = line.indexOf("#");
     let src = h >= 0 ? line.slice(0, h) : line, com = h >= 0 ? line.slice(h) : "";
-    src = src.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])).replace(/\b(def|return|for|while|if|else|elif|import|from|in|class|pass|break|True|False|None)\b/g, '<span class="k">$1</span>')
-      .replace(/\b(gyroDrive|gyroDriveSlow|gyroArc|doubleTurn|singleTurn|resetGyro|getYaw|attachmentTo|resetAttachment)\b/g, '<span class="f">$1</span>')
+    src = src.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])).replace(/\b(def|return|for|while|if|else|elif|import|from|in|class|pass|break|async|await|try|except|finally|raise|True|False|None)\b/g, '<span class="k">$1</span>')
+      .replace(/\b(drive|turn|arc|attachment|attachment_startup|tank|stop_wheels|stop_all|get_yaw|wheel_travel|deadline_ms|clamp|wrap180)\b/g, '<span class="f">$1</span>')
       .replace(/(?<![\w.])(-?\d+(?:\.\d+)?)/g, '<span class="n">$1</span>');
     com = com ? `<span class="${/UNSUPPORTED/.test(com) ? "u" : "c"}">${esc(com)}</span>` : "";
     return src + com;
@@ -481,6 +503,7 @@ $("btnExport").onclick = async () => {
     const d = await api("export", {});
     download(d.filename, d.text, "text/x-python");
     toast(`Exported ${d.filename} (also saved in the exports folder). Nothing was run.`);
+    state.exportedGeneration = state.routeGeneration; renderFlow();
     d.report.forEach((r) => log(`Export: ${r}`, "warn"));
   } catch (e) { toast(e.message, true); }
 };
@@ -494,7 +517,7 @@ $("btnSave").onclick = async () => {
 $("btnOpen").onclick = () => { releaseAll("file picker"); $("fileOpen").click(); };
 function resetRouteSelection() {
   state.selected = -1; state.selectedId = null; state.drafts.clear(); editorIdentity = null; editorDirty = false;
-  state.trail = []; state.preview = null; $("previewBadge").classList.add("hidden"); renderRoute();
+  state.trail = []; state.preview = null; $("previewBadge").classList.add("hidden"); $("previewBar")?.classList.add("hidden"); renderRoute();
 }
 async function replaceRoute(endpoint, body) {
   if (routeLoading || state.pendingMove) return false;
@@ -619,15 +642,28 @@ $("btnQuit").onclick = async () => {
   document.body.innerHTML = "<p style='padding:40px'>FLL Drive Recorder has stopped. You can close this tab.</p>";
 };
 
+// Ports live in Robot setup. Settings holds the remaining robot and app values.
+// There is no PID code or PID tuning anywhere in the app.
 const SETTINGS_LAYOUT = {
-  calibration: ["DEG_PER_CM", "MAX_DRIVE_PCT", "MAX_DEG", "KP_DRIVE", "KI_DRIVE", "KD_DRIVE", "KP_TURN", "KP_SINGLE", "MIN_TURN_DEG", "TURN_TOLERANCE"],
+  calibration: ["DEG_PER_CM", "MAX_DRIVE_PCT", "MAX_DEG"],
   driving: ["default_speed", "accel", "arc_inner_ratio", "turn_factor", "precision_factor", "ui_watchdog_ms", "link_timeout_ms"],
-  attachments: ["att1_name", "att1_port", "att2_name", "att2_port", "speed", "att_max_deg"],
-  hub: ["left_port", "right_port", "receiver_slot", "run_slot", "upload_receiver_on_connect", "watchdog_ms", "telemetry_ms"],
+  attachments: ["speed", "att_max_deg"],
+  hub: ["receiver_slot", "run_slot", "upload_receiver_on_connect", "watchdog_ms", "telemetry_ms"],
   recording: ["heading_snap_deg", "distance_decimals", "min_distance_cm", "min_turn_deg", "merge_repeated", "straight_warn_deg", "wrap_warn_deg"],
   codegen: ["function_name", "reset_gyro_at_start", "inline_comments", "settle_ms"],
   simulator: ["track_cm"],
   field: ["start_x_cm", "start_y_cm"],
+};
+const SETTINGS_LABELS = {
+  calibration: "Wheels", driving: "Driving", attachments: "Attachments", hub: "Hub", recording: "Recording", codegen: "Generated code", simulator: "Simulator", field: "Field",
+  DEG_PER_CM: "Encoder degrees per cm", MAX_DRIVE_PCT: "Top drive speed (%)", MAX_DEG: "Wheel speed at 100% (°/s)", default_speed: "Starting speed (%)", accel: "Acceleration",
+  arc_inner_ratio: "Arc inner-wheel ratio", turn_factor: "Spin speed factor", precision_factor: "Precision (Shift) factor", ui_watchdog_ms: "Browser watchdog (ms)",
+  link_timeout_ms: "Link timeout (ms)", speed: "Attachment speed (%)", att_max_deg: "Attachment travel limit (°)", receiver_slot: "Receiver program slot",
+  run_slot: "Run-route program slot", upload_receiver_on_connect: "Upload receiver on connect", watchdog_ms: "Hub watchdog (ms)", telemetry_ms: "Telemetry interval (ms)",
+  heading_snap_deg: "Snap heading to (°)", distance_decimals: "Distance decimals", min_distance_cm: "Ignore drives under (cm)", min_turn_deg: "Ignore turns under (°)",
+  merge_repeated: "Merge repeated moves", straight_warn_deg: "Warn if straight drifts (°)", wrap_warn_deg: "Warn on turns over (°)", function_name: "Function name",
+  reset_gyro_at_start: "Reset gyro at start", inline_comments: "Inline comments", settle_ms: "Pause between moves (ms)", track_cm: "Wheel track (cm)",
+  start_x_cm: "Start X (cm)", start_y_cm: "Start Y (cm)",
 };
 $("btnSettings").onclick = async () => {
   releaseAll("settings dialog");
@@ -636,24 +672,22 @@ $("btnSettings").onclick = async () => {
 };
 async function loadSettings() {
   const s = acceptSettings(await api("settings"));
-  $("pidInfo").innerHTML = s._pid_ok ? `PID file: <code>${esc(s._pid_path)}</code>` +
-    (Object.keys(s._mismatch).length ? ` · <span style="color:var(--amber)">values differ from your PID file (the export will use the app values and say so)</span>` : " · values match your PID file")
-    : `<span style="color:#ff8a8a">PID file problem: ${esc(s._pid_error)}</span>`;
-  const form = $("settingsForm"); form.innerHTML = "";
+  const form = $("settingsForm"); form.replaceChildren();
   for (const [sec, keys] of Object.entries(SETTINGS_LAYOUT)) {
-    const fs = document.createElement("fieldset"); fs.innerHTML = `<legend>${sec}</legend>`;
+    const section = s && typeof s[sec] === "object" && s[sec] ? s[sec] : null;
+    if (!section) continue;
+    const fs = document.createElement("fieldset"), legend = document.createElement("legend");
+    legend.textContent = SETTINGS_LABELS[sec] || sec; fs.append(legend);
     keys.forEach((k) => {
-      const v = s[sec][k]; const lab = document.createElement("label");
-      const mm = sec === "calibration" && s._mismatch && s._mismatch[k];
-      if (mm) lab.className = "mismatch";
+      if (!(k in section)) return;
+      const v = section[k], lab = document.createElement("label"), name = document.createElement("span");
       const input = document.createElement("input"); input.dataset.sec = sec; input.dataset.key = k;
       if (typeof v === "boolean") { input.type = "checkbox"; input.checked = v; }
       else { input.type = typeof v === "number" ? "number" : "text"; if (typeof v === "number") input.step = "any"; input.value = v ?? ""; }
-      lab.textContent = k; lab.append(input);
-      if (mm) { const mismatch = document.createElement("small"); mismatch.textContent = `PID file has ${mm[0]}`; lab.append(mismatch); }
-      fs.appendChild(lab);
+      name.textContent = SETTINGS_LABELS[k] || k; name.title = `${sec}.${k}`;
+      lab.append(name, input); fs.append(lab);
     });
-    form.appendChild(fs);
+    form.append(fs);
   }
 }
 $("btnSaveSettings").onclick = async () => {
@@ -664,13 +698,10 @@ $("btnSaveSettings").onclick = async () => {
   try {
     const d = await api("settings", { values });
     invalidateFull(); if (state.tab === "full") loadFull();
-    $("settingsMsg").innerHTML = d.changes.length ? `Saved: ${d.changes.map(esc).join(" · ")}` : "No changes.";
+    $("settingsMsg").textContent = d.changes.length ? `Saved: ${d.changes.join(" · ")}` : "No changes.";
     await loadSettings();
-  } catch (e) { $("settingsMsg").innerHTML = `<span style="color:#ff8a8a">${esc(e.message)}</span>`; }
-};
-$("btnFromPid").onclick = async () => {
-  try { const d = await api("settings_from_pid", {}); $("settingsMsg").textContent = d.changes.length ? `Loaded: ${d.changes.join(" · ")}` : "Already the same as your PID file."; await loadSettings(); invalidateFull(); if (state.tab === "full") loadFull(); }
-  catch (e) { $("settingsMsg").textContent = e.message; }
+  } catch (e) { $("settingsMsg").textContent = e.message; $("settingsMsg").className = "small error-text"; return; }
+  $("settingsMsg").className = "small";
 };
 
 // ------------------------------------------------------------- log / toast
@@ -726,8 +757,84 @@ function toast(text, bad = false) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 4500);
 }
 
+// ------------------------------------------------------------- workflow, workspace tabs, theme
+// The header shows the four-step flow (connect → record → edit → export) and
+// where the user is in it. Steps are derived from server state only.
+function flowStates(status, route, ui = {}) {
+  const connected = status.status === "connected", recording = !!status.recording;
+  const moves = Array.isArray(route?.movements) ? route.movements.length : 0;
+  const plural = (n) => `${n} move${n === 1 ? "" : "s"}`;
+  const connectHint = { connected: status.mode === "sim" ? "Simulator" : status.hub_name || "Robot", connecting: "Connecting…", link_lost: "Link lost" }[status.status] || "Simulator or robot";
+  const editable = moves > 0 && !recording;
+  return [
+    { id: "connect", state: connected ? "done" : "current", hint: connectHint },
+    { id: "record", state: recording ? "recording" : moves ? "done" : connected ? "current" : "todo", hint: recording ? "Recording · R to stop" : moves ? `${plural(moves)} recorded` : "Press R, then drive" },
+    { id: "edit", state: editable ? "ready" : "todo", hint: editable ? "Optional · tidy moves" : "Tidy each move" },
+    { id: "export", state: !editable ? "todo" : ui.exported ? "done" : "current", hint: !editable ? "Preview, then export" : ui.exported ? "Exported" : "Preview, then export" },
+  ];
+}
+function renderFlow() {
+  const nav = $("flowSteps"); if (!nav) return;
+  const steps = flowStates(state.status, state.route, { exported: state.exportedGeneration != null && state.exportedGeneration === state.routeGeneration });
+  for (const step of steps) {
+    const el = nav.querySelector(`[data-step="${step.id}"]`); if (!el) continue;
+    for (const name of ["current", "done", "ready", "todo", "recording"]) el.classList.toggle(`is-${name}`, step.state === name);
+    el.querySelector(".flow-hint").textContent = step.hint;
+    el.setAttribute("aria-current", step.state === "current" || step.state === "recording" ? "step" : "false");
+    el.title = `${el.querySelector("b").textContent}: ${step.hint}`;
+  }
+}
+function setWorkTab(name) {
+  const tab = name === "code" ? "code" : "route";
+  document.querySelectorAll(".seg-tab[data-work]").forEach((button) => {
+    const on = button.dataset.work === tab;
+    button.classList.toggle("active", on); button.setAttribute("aria-selected", String(on));
+  });
+  $("workRoute")?.classList.toggle("hidden", tab !== "route");
+  $("workCode")?.classList.toggle("hidden", tab !== "code");
+  state.workTab = tab;
+}
+document.querySelectorAll(".seg-tab[data-work]").forEach((button) => { button.onclick = () => setWorkTab(button.dataset.work); });
+function onFlowStep(id) {
+  if (id === "connect") {
+    if (state.status.status === "connected") toast(`Connected${state.status.hub_name ? ` to ${state.status.hub_name}` : ""}. Use Disconnect to switch robots.`);
+    else $("btnConnect").click();
+  } else if (id === "record") {
+    canvas.focus({ preventScroll: true });
+    if (!state.status.controls && !state.status.recording) toast("Connect first (simulator or robot).");
+    else if (state.status.recording) toast(`Recording. Drive with ${controls.label("drive_forward", false)} ${controls.label("turn_left", false)} ${controls.label("drive_reverse", false)} ${controls.label("turn_right", false)}; press ${controls.label("record_toggle")} to stop.`);
+    else toggleRecord();
+  } else if (id === "edit") {
+    setWorkTab("route");
+    if (state.selected < 0 && state.route.movements.length && !routeLoading) { rememberDraft(); state.selected = 0; renderRoute(); }
+  } else if (id === "export") setWorkTab("code");
+}
+document.querySelectorAll("#flowSteps [data-step]").forEach((button) => { button.onclick = () => onFlowStep(button.dataset.step); });
+if ($("fieldConnect")) $("fieldConnect").onclick = () => $("btnConnect").click();
+const THEME_KEY = "drive-recorder.theme";
+function applyTheme(theme, persist = false) {
+  const value = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = value;
+  if (persist) { try { localStorage.setItem(THEME_KEY, value); } catch {} }
+  const button = $("btnTheme");
+  if (button) { button.textContent = value === "light" ? "☾" : "☀"; button.title = value === "light" ? "Switch to dark theme" : "Switch to light theme"; }
+  fieldPalette = null;
+}
+if ($("btnTheme")) $("btnTheme").onclick = () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light", true);
+
 // ------------------------------------------------------------- field drawing
 const FIELD = { w: 236.2, h: 114.3 };
+const DARK_FIELD = { mat: "#10180f", grid: "#1e2b1f", border: "#3d5a44", text: "#5d7a64", label: "#cfd6e2", start: "#ffcc1a88", trail: "#ffcc1a" };
+var fieldPalette = null;
+function fieldColors() {
+  if (fieldPalette) return fieldPalette;
+  const palette = { ...DARK_FIELD };
+  if (typeof getComputedStyle === "function" && typeof document !== "undefined" && document.documentElement) {
+    const css = getComputedStyle(document.documentElement);
+    for (const key of Object.keys(palette)) { const value = css.getPropertyValue(`--field-${key}`).trim(); if (value) palette[key] = value; }
+  }
+  return (fieldPalette = palette);
+}
 const canvas = $("canvas");
 canvas.tabIndex = 0; canvas.setAttribute("aria-label", "Robot field. Click to enable keyboard focus for driving.");
 canvas.addEventListener("pointerdown", () => canvas.focus({ preventScroll: true }));
@@ -735,11 +842,75 @@ let ctx = canvas.getContext("2d"), canvasError = false, contextLost = false;
 canvas.addEventListener("contextlost", (event) => { event.preventDefault(); contextLost = true; });
 canvas.addEventListener("contextrestored", () => { ctx = canvas.getContext("2d"); contextLost = false; canvasError = false; });
 $("btnClearTrail").onclick = () => { state.trail = []; };
+// Preview playback: time comes from a pausable clock so students can scrub,
+// replay and slow down the simulated run of the generated code.
+function previewNow(preview, now) {
+  const end = preview.trace.length ? preview.trace[preview.trace.length - 1][0] : 0;
+  const t = preview.paused ? preview.offset : preview.offset + Math.max(0, now - preview.t0) / 1000 * preview.rate;
+  return Math.max(0, Math.min(end, t));
+}
+// How far the simulated run ends from where the recording ended. A large gap means
+// the generated code will not retrace the recorded drive on the real robot either.
+function previewGap(route, trace) {
+  const moves = (route?.movements || []).filter((m) => Array.isArray(m.end_xy) && m.end_xy.length === 2 && m.end_xy.every(Number.isFinite));
+  const last = moves[moves.length - 1], end = trace[trace.length - 1];
+  if (!last || !end) return null;
+  const heading = Number.isFinite(last.end_heading) ? last.end_heading : last.target_heading;
+  const turn = Number.isFinite(heading) ? Math.abs(((end[3] - heading) % 360 + 540) % 360 - 180) : null;
+  return { cm: Math.hypot(end[1] - last.end_xy[0], end[2] - last.end_xy[1]), deg: turn };
+}
 function startPreview(r) {
   const trace = Array.isArray(r.trace) ? r.trace.filter((point) => Array.isArray(point) && point.length >= 4 && point.slice(0, 4).every(Number.isFinite)) : [];
-  if (!trace.length) { state.preview = null; $("previewBadge").classList.add("hidden"); toast("Preview returned no valid positions.", true); return; }
-  state.preview = { trace, t0: performance.now(), status: r.status };
+  if (!trace.length) { stopPreview(); toast("Preview returned no valid positions.", true); return; }
+  state.preview = { trace, t0: performance.now(), offset: 0, rate: +($("previewSpeed")?.value || 1) || 1, paused: false, status: r.status };
   $("previewBadge").classList.remove("hidden");
+  $("fieldHint")?.classList.add("hidden");
+  $("previewBar")?.classList.remove("hidden");
+  const gap = previewGap(state.route, trace), label = $("previewGap");
+  if (label) {
+    label.textContent = gap ? `ends ${fmt(gap.cm)} cm${gap.deg == null ? "" : ` · ${fmt(gap.deg)}°`} from recording` : "";
+    label.className = `preview-gap${gap && (gap.cm > 3 || (gap.deg ?? 0) > 5) ? " is-off" : ""}`;
+    label.title = "Distance between where the simulated code ends and where your recorded drive ended.";
+  }
+  if (gap) log(`Preview ends ${fmt(gap.cm)} cm${gap.deg == null ? "" : ` and ${fmt(gap.deg)}°`} from the recorded end.`, gap.cm > 3 ? "warn" : "info");
+  renderPreviewBar();
+}
+function stopPreview() {
+  state.preview = null;
+  $("previewBadge").classList.add("hidden"); $("previewBar")?.classList.add("hidden");
+  if (typeof renderStatus === "function") renderStatus();
+}
+function setPreviewTime(t, paused) {
+  const p = state.preview; if (!p) return;
+  p.offset = t; p.t0 = performance.now(); if (paused != null) p.paused = paused; renderPreviewBar();
+}
+function renderPreviewBar() {
+  const p = state.preview; if (!p || !$("previewBar")) return;
+  const end = p.trace[p.trace.length - 1][0], t = previewNow(p, performance.now());
+  const done = !p.paused && t >= end;
+  $("previewPlay").textContent = p.paused || done ? "▶" : "❚❚";
+  $("previewPlay").setAttribute("aria-label", p.paused || done ? "Play preview" : "Pause preview");
+  if (document.activeElement !== $("previewScrub")) $("previewScrub").value = String(end ? Math.round(t / end * 1000) : 0);
+  $("previewTime").textContent = `${t.toFixed(1)} / ${end.toFixed(1)} s`;
+}
+if ($("previewBar")) {
+  $("previewPlay").onclick = () => {
+    const p = state.preview; if (!p) return;
+    const end = p.trace[p.trace.length - 1][0], t = previewNow(p, performance.now());
+    if (!p.paused && t < end) setPreviewTime(t, true);
+    else setPreviewTime(t >= end ? 0 : t, false);
+  };
+  $("previewReplay").onclick = () => setPreviewTime(0, false);
+  $("previewClose").onclick = stopPreview;
+  $("previewScrub").oninput = (event) => {
+    const p = state.preview; if (!p) return;
+    setPreviewTime(+event.target.value / 1000 * p.trace[p.trace.length - 1][0], true);
+  };
+  $("previewSpeed").onchange = (event) => {
+    const p = state.preview, rate = +event.target.value || 1;
+    if (!p) return;
+    const t = previewNow(p, performance.now()); p.rate = rate; setPreviewTime(t);
+  };
 }
 function draw() {
   try { drawFrame(); canvasError = false; }
@@ -762,18 +933,19 @@ function drawFrame() {
   const ox = (W - FIELD.w * sc) / 2, oy = (H - FIELD.h * sc) / 2;
   const P = (x, y) => [ox + x * sc, oy + (FIELD.h - y) * sc];
   // mat
-  ctx.fillStyle = "#121a14"; ctx.fillRect(ox, oy, FIELD.w * sc, FIELD.h * sc);
-  ctx.strokeStyle = "#1f2b22"; ctx.lineWidth = 1;
+  const colors = fieldColors();
+  ctx.fillStyle = colors.mat; ctx.fillRect(ox, oy, FIELD.w * sc, FIELD.h * sc);
+  ctx.strokeStyle = colors.grid; ctx.lineWidth = 1;
   for (let x = 0; x <= FIELD.w; x += 10) { const [a, b] = P(x, 0), [, d] = P(x, FIELD.h); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(a, d); ctx.stroke(); }
   for (let y = 0; y <= FIELD.h; y += 10) { const [a, b] = P(0, y), [c] = P(FIELD.w, y); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, b); ctx.stroke(); }
-  ctx.strokeStyle = "#3d5a44"; ctx.lineWidth = 2; ctx.strokeRect(ox, oy, FIELD.w * sc, FIELD.h * sc);
-  ctx.fillStyle = "#4c6a55"; ctx.font = "11px Segoe UI, sans-serif";
+  ctx.strokeStyle = colors.border; ctx.lineWidth = 2; ctx.strokeRect(ox, oy, FIELD.w * sc, FIELD.h * sc);
+  ctx.fillStyle = colors.text; ctx.font = "11px Segoe UI, sans-serif";
   ctx.fillText("FLL table 236 × 114 cm · grid 10 cm", ox + 6, oy + FIELD.h * sc - 6);
   // start marker
   const st = state.settings?.field || { start_x_cm: 30, start_y_cm: 25 };
   const [sx, sy] = P(st.start_x_cm, st.start_y_cm);
-  ctx.strokeStyle = "#ffcc1a88"; ctx.setLineDash([4, 4]); ctx.strokeRect(sx - 8 * sc, sy - 10 * sc, 16 * sc, 20 * sc); ctx.setLineDash([]);
-  ctx.fillStyle = "#ffcc1a88"; ctx.fillText("start", sx - 12, sy + 10 * sc + 13);
+  ctx.strokeStyle = colors.start; ctx.setLineDash([4, 4]); ctx.strokeRect(sx - 8 * sc, sy - 10 * sc, 16 * sc, 20 * sc); ctx.setLineDash([]);
+  ctx.fillStyle = colors.start; ctx.fillText("start", sx - 12, sy + 10 * sc + 13);
   // recorded route
   if ($("showRoute").checked) {
     state.route.movements.forEach((m, i) => {
@@ -782,7 +954,7 @@ function drawFrame() {
       const [x1, y1] = P(...m.start_xy), [x2, y2] = P(...m.end_xy);
       if (m.type === "attachment") {
         ctx.fillStyle = "#35d07f"; ctx.fillRect(x2 - 4, y2 - 4, 8, 8);
-        ctx.fillStyle = "#cfd6e2"; ctx.fillText(`${i + 1}`, x2 + 6, y2 + 12); return;
+        ctx.fillStyle = colors.label; ctx.fillText(`${i + 1}`, x2 + 6, y2 + 12); return;
       }
       const col = m.type.startsWith("arc") ? "#ffa62b" : m.type.startsWith("pivot") ? "#b18cff" : "#4cc9f0";
       ctx.strokeStyle = col; ctx.lineWidth = i === state.selected ? 4 : 2;
@@ -795,25 +967,25 @@ function drawFrame() {
       } else ctx.lineTo(x2, y2);
       ctx.stroke();
       ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x2, y2, 3, 0, 7); ctx.fill();
-      ctx.fillStyle = "#cfd6e2"; ctx.fillText(`${i + 1}`, x2 + 5, y2 - 5);
+      ctx.fillStyle = colors.label; ctx.fillText(`${i + 1}`, x2 + 5, y2 - 5);
     });
   }
   // live trail
   if ($("showTrail").checked && state.trail.length > 1) {
-    ctx.strokeStyle = "#ffcc1a"; ctx.lineWidth = 1.5; ctx.globalAlpha = .6; ctx.beginPath();
+    ctx.strokeStyle = colors.trail; ctx.lineWidth = 1.5; ctx.globalAlpha = .6; ctx.beginPath();
     state.trail.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); });
     ctx.stroke(); ctx.globalAlpha = 1;
   }
   // preview ghost
   if (state.preview) {
-    const tr = state.preview.trace, t = (performance.now() - state.preview.t0) / 1000;
+    const tr = state.preview.trace, t = previewNow(state.preview, performance.now());
     if (!tr.length) { state.preview = null; $("previewBadge").classList.add("hidden"); return; }
+    if (typeof renderPreviewBar === "function") renderPreviewBar();
     ctx.strokeStyle = "#b18cff"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.beginPath();
     let cur = tr[0];
     for (const p of tr) { if (p[0] > t) break; cur = p; const [a, b] = P(p[1], p[2]); p === tr[0] ? ctx.moveTo(a, b) : ctx.lineTo(a, b); }
     ctx.stroke(); ctx.setLineDash([]);
     if (cur) drawRobot(P, cur[1], cur[2], cur[3], sc, "#b18cff", true);
-    if (t > tr[tr.length - 1][0] + 2) { state.preview = null; $("previewBadge").classList.add("hidden"); }
   }
   // robot
   if (state.tel) drawRobot(P, state.tel.x, state.tel.y, state.tel.heading, sc, state.status.mode === "sim" ? "#ffa62b" : "#35d07f", false);
@@ -836,6 +1008,7 @@ function drawRobot(P, x, y, heading, sc, color, ghost) {
 }
 
 // ------------------------------------------------------------- start
+applyTheme(document.documentElement.dataset.theme);
 connectWs();
 renderControlLabels(); renderRoute(); renderStatus();
 api("settings").then(acceptSettings).catch(() => {});

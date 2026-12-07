@@ -2,89 +2,77 @@
 
 Drive your LEGO SPIKE Prime robot with W A S D, record what it **actually** did
 (the configured motor encoders and gyro), edit the movements, and turn them into
-autonomous Python that calls **your own PID functions**. The bundled legacy PID
-uses `gyroDrive`, `gyroDriveSlow` and `doubleTurn`.
+a **self-contained SPIKE Prime Python program**. No PID file or tuning values
+are needed: the program brings its own gyro-steered drive, turn, arc and
+attachment helpers and only uses the standard SPIKE App 3 modules.
 
 ```
   you drive (WASD) ──► hub/receiver.py on the hub ──► encoder + gyro telemetry
                                                            │
    exported .py  ◄── code generator ◄── route editor ◄── recorder
- (your PID file + generated route)
+ (self-contained program)
 ```
 
 It is a local web app: a small Python program runs on your laptop and the
 interface opens in Chrome or Edge at `http://127.0.0.1:8765`. Nothing is put
 on the internet and only your own computer can connect to it.
 
-## Desktop Setup And New Controls
+## Quick start for a new team
 
-Supported hosts: **macOS, Windows, and Linux**, with Python **3.11 or newer**.
-The interface runs locally in a current desktop browser. Bluetooth is handled
-by the Python host, so Web Bluetooth support in the browser is not required.
+Works on **Windows, macOS and Linux** with **Python 3.11 or newer** and a laptop
+with Bluetooth. You need no robot for the first try: the built-in simulator
+runs the same receiver program the hub runs.
 
-| Platform | First Install | Launch |
-|---|---|---|
-| Windows | Double-click `scripts\install.bat` | Double-click `scripts\run.bat` |
-| macOS | Open `scripts/Install.command` | Open `scripts/Launch.command` |
-| Linux | `./scripts/install.sh` | `./scripts/run.sh` |
+1. **Install Python 3.11+** from <https://www.python.org/downloads/>.
+   On Windows tick **"Add python.exe to PATH"** on the first installer screen.
+2. **Get the app:** download the ZIP from GitHub (*Code → Download ZIP*) and
+   unzip it somewhere easy such as `Documents/drive-to-code`, or
+   `git clone https://github.com/AaravStar123/drive-to-code.git`.
+3. **Install once** (needs internet, about 2 minutes). It makes a private
+   `.venv` folder, so nothing else on the computer changes, then checks the
+   setup and runs the offline self-tests:
 
-On macOS/Linux, scripts also work from Terminal with `bash scripts/install.sh`
-and `bash scripts/run.sh`. Use `PYTHON=python3.12 bash scripts/install.sh` to
-select a particular interpreter. Linux needs Python's venv package and a
-running Bluetooth/BlueZ service; macOS may ask for Bluetooth access for the
-Python host/Terminal. All installers use an isolated `.venv` and stop when
-installation or self-tests fail.
+   | Computer | Install (once) | Start the app |
+   |---|---|---|
+   | Windows | double-click `scripts\install.bat` | double-click `scripts\run.bat` |
+   | macOS | double-click `scripts/Install.command` | double-click `scripts/Launch.command` |
+   | Linux | `./scripts/install.sh` | `./scripts/run.sh` |
 
-On macOS the launcher creates a small private host in
-`.venv/FLL Drive Recorder.app` with the required Bluetooth purpose text. It
-uses the same Python framework and venv dependencies; system Python's bundle
-and permission metadata are never edited. It is started through LaunchServices
-so macOS attributes Bluetooth access to that app instead of an embedding editor
-or terminal host. Startup output is in `.venv/drive-recorder.log` and errors in
-`.venv/drive-recorder.err.log`.
+4. **Start the app.** A terminal window opens (leave it open: it is the app's
+   engine) and your browser shows the app at `http://127.0.0.1:8765`.
+5. **Connect → Simulator** and drive with **W A S D**. Press **Space** to stop.
+6. **Robot setup:** pick your motor ports (left/right wheels, attachments). Nothing else to enter.
+7. **Connect → Scan for hubs** with the hub on and its Bluetooth button pressed.
+   Close the LEGO SPIKE App first; only one program can talk to the hub.
+8. **Record** a run, edit it, then **Export** the autonomous Python.
 
-### Block-Based Controller Example
+Something not working? Run the setup check. It never touches the robot and
+prints a fix for every problem it finds:
 
-`hub/examples/blocks_pid.py` adapts the pictured forward/backward proportional
-controller. It retains gain magnitudes 2.0/0.7, measures motor degrees, preserves
-an absolute heading frame, removes the fixed 50-degree shortfall, and adds
-bounded motion, wrap-safe turns, slow approach, and attachment functions.
+```sh
+./scripts/run.sh --check          # Windows: scripts\run.bat --check
+```
 
-While the app is running:
+The app runs only on your computer. It listens on `127.0.0.1`, refuses requests
+that name any other host (including DNS-rebinding tricks), and refuses control
+requests started by other websites, so a web page you visit cannot drive your
+robot or read your settings.
 
-- `/api/pid_template` displays the complete paste-ready Python.
-- `/api/robot_template` downloads `blocks-pid.robot.json` for **Robot setup → Advanced → Import profile**.
+## Robot setup features
 
-The template assumes **left/distance motor B, right motor A, attachments C/D**;
-set the desired wiring to match your robot. Its `DEG_PER_CM=18.95` is a starting
-calibration, not a value inferred from the screenshot. Paste the source in
-**Robot setup**: its motor-degree units, gains, and function arguments are now
-detected automatically. Choose the actual motor ports and save.
+### Robot Setup: Your Motors, Your Robot
 
-### Your PID, Your Motors, Your Values
+Open **Robot setup** before connecting and assign the left/right drive motors
+and the two attachment roles on the A–F hub diagram, mark any motor that is
+mounted the other way round, and save. That is all the setup there is: there is
+no PID to paste and nothing to tune. Disconnect before changing motor
+assignments or motor directions.
 
-Open **Robot setup** before connecting:
-
-1. **Your PID:** paste Python or upload a `.py` file. Values, function arguments,
-   original wiring, and supported units are read automatically without executing
-   the input. Detected settings are shown as a read-only summary.
-2. **Your motors:** assign the left/right drive motors and two attachment roles
-   on the A–F hub diagram, then **Save robot setup**.
-
-Normal setup does not ask for calibration, function mappings, units, or a profile
-name. It rechecks the source on save and replaces old PID overrides. Your chosen
-physical ports and existing attachment startup preferences are preserved.
-
-**Advanced** retains optional manual mappings, tuning overrides, attachment
-startup positioning, and profile import/export. Unrecognized or genuinely
-ambiguous code produces a source-specific error instead of silently selecting
-unknown units. Literal metadata such as `DRIVE_DISTANCE_UNIT = "degrees"` is
-supported for otherwise ambiguous custom implementations.
-
-The original PID file is preserved. Pasted source and profile values are saved
-in `config.json`; exports use an adapted copy. Unsupported function contracts
-are reported rather than silently guessed. Disconnect before changing a PID
-profile, motor assignments, or motor directions.
+`DEG_PER_CM` (wheel degrees per centimeter) only changes how distances are
+*displayed and edited*: recordings are stored as encoder degrees and replayed
+as the same encoder degrees, so a recorded route replays faithfully even with
+the default value. Set it for your wheel (`360 / (pi * wheel diameter in cm)`,
+about 20.5 for the 56 mm SPIKE wheel) if you want centimeters to be exact.
 
 ### Attachment Startup Positions
 
@@ -125,25 +113,19 @@ simulator battery values are explicitly labeled simulated.
 button marks its current position as zero while idle and not recording. It is
 separate from physical startup positioning.
 
-The new receiver uses protocol **2** for per-attachment zeroing and consistent
-motor inversion. Normal connection uploads it automatically. If automatic
-upload is disabled, upload the updated `hub/receiver.py` before connecting.
+> **Upgrading from an older version? Re-upload the receiver once.** The app now
+> speaks receiver protocol **3** (hub-side gyro wrap counting, exact move
+> boundaries, batched drive commands). A hub still running the old receiver is
+> refused with *incompatible receiver protocol*. Normal *Connect* uploads the
+> new `hub/receiver.py` automatically; if you turned off
+> `upload_receiver_on_connect`, run `scripts\upload_receiver.bat` (Windows) or
+> `./scripts/upload_receiver.sh` (macOS/Linux) once before connecting.
 
 Completed route changes are autosaved to `routes/autosave.route.json` and
 recovered on the next launch. Creating a new empty route replaces that recovery
 draft; explicit downloaded route files remain independent.
 
-### Development Checks
-
-```sh
-python -m pytest -q
-node scripts/run_node_tests.cjs
-```
-
-`.github/workflows/desktop-tests.yml` defines offline checks on macOS, Windows,
-and Linux with Python 3.11 and 3.14. The baseline audit in `BUG_REPORT.md` refers
-to the original commit; implementation changes and verification are documented
-separately rather than changing the historical evidence.
+Developer checks (tests, lint and CI) are in [For developers](#18-for-developers).
 
 ---
 
@@ -151,7 +133,7 @@ separately rather than changing the historical evidence.
 
 1. [What to install](#1-what-to-install)
 2. [Install the dependencies](#2-install-the-dependencies)
-3. [Where to put your PID file](#3-where-to-put-your-pid-file)
+3. [Set up your robot](#3-set-up-your-robot)
 4. [Connect the SPIKE hub](#4-connect-the-spike-hub)
 5. [Upload the receiver](#5-upload-the-receiver)
 6. [Start the receiver](#6-start-the-receiver)
@@ -166,6 +148,7 @@ separately rather than changing the historical evidence.
 15. [Known limitations and things to check](#15-known-limitations-and-things-to-check)
 16. [Troubleshooting](#16-troubleshooting)
 17. [Project layout](#17-project-layout)
+18. [For developers](#18-for-developers)
 
 ---
 
@@ -173,41 +156,46 @@ separately rather than changing the historical evidence.
 
 | What | Why | Where |
 |---|---|---|
-| **Python 3.12+ recommended** (minimum 3.11) | runs the app | https://www.python.org/downloads/ |
-| Chrome or Microsoft Edge | shows the interface | you already have one |
+| **Python 3.11 or newer** (3.12+ recommended) | runs the app | <https://www.python.org/downloads/> |
+| Chrome, Edge, or another current desktop browser | shows the interface | you already have one |
 | A laptop with Bluetooth | talks to the hub | built in on most laptops |
 
-When the Python installer opens, **tick "Add python.exe to PATH"** at the
-bottom of the first screen before clicking *Install Now*. This is the step
-beginners most often miss.
-
-How to check it worked: press the Windows key, type `cmd`, press Enter, then
-type `py --version`. You should see `Python 3.12.x`.
+- **Windows:** when the Python installer opens, **tick "Add python.exe to PATH"**
+  at the bottom of the first screen before clicking *Install Now*. This is the
+  step beginners most often miss. Check it worked: press the Windows key, type
+  `cmd`, press Enter, then type `py --version`.
+- **macOS:** install Python from python.org (or Homebrew). The first time you
+  scan for hubs, macOS asks to allow Bluetooth for *FLL Drive Recorder*: click
+  **Allow**. If you clicked *Don't Allow*, turn it on in **System Settings →
+  Privacy & Security → Bluetooth**.
+- **Linux:** install `python3`, `python3-venv` and BlueZ (for example
+  `sudo apt install python3 python3-venv bluez`) and make sure the Bluetooth
+  service is running.
 
 ## 2. Install the dependencies
 
-1. Unzip `FLLDriveRecorder.zip` somewhere easy, for example `Documents\FLLDriveRecorder`.
-2. Open the folder, open `scripts`, double-click **`install.bat`**.
+Run the installer for your computer once (see [Quick start](#quick-start-for-a-new-team)).
+It:
 
-It creates a private Python environment in a `.venv` folder (so nothing
-else on your computer is changed), installs the packages listed in
-`requirements-dev.txt` (including the runtime requirements), and then runs the
-self-tests. Installation reports success only if they pass; the test count
-changes as checks are added. You only need to do this once.
+1. creates a private Python environment in `.venv` (nothing else on your
+   computer is changed; an existing `.venv` is never replaced),
+2. installs the pinned packages from `requirements-dev.txt` (which includes
+   `requirements.txt`),
+3. runs `launcher.py --check`, the offline setup check, and
+4. runs the self-tests with the simulator (no robot needed).
 
-## 3. Where to put your PID file
+It reports success only if every step passes; otherwise it stops and says which
+step failed. To use a particular Python on macOS/Linux:
+`PYTHON=python3.12 ./scripts/install.sh`.
 
-After launching, open **Robot setup**: paste or upload your PID, select your
-actual motors, and save before connecting. This is the default two-step flow;
-manual units, function mappings, calibration, and profiles are optional under
-**Advanced**. Pasted source is stored in `config.json`, so no file placement is
-required.
+Updating to a newer version of the app: replace the files (or `git pull`) and
+run the installer again. Your `config.json`, `routes/` and `exports/` stay.
 
-The bundled legacy PID is **`hub/robot_pid.py`**, with an untouched copy in
-`hub/original_backup/robot_pid_ORIGINAL.py`. The app never writes to either file.
-When no pasted source is selected, `pid_file` in `config.json` selects the file
-to read. The legacy examples below use F/E drive motors and centimeter distance
-arguments; your selected PID and physical ports determine the actual export.
+## 3. Set up your robot
+
+After launching, open **Robot setup**, select your actual motors and save
+before connecting (see [Robot Setup](#robot-setup-your-motors-your-robot)).
+Everything else has working defaults.
 
 ## 4. Connect the SPIKE hub
 
@@ -227,28 +215,62 @@ for drive commands and reports the encoders and gyro.
 
 **You normally do not need to do anything:** when you click *Connect* in the
 app, it uploads the receiver to **slot 19** and starts it. Your programs in
-other slots are not touched. (Change the slot in ⚙ settings: `receiver_slot`.)
+other slots are not touched. (Change the slot in ⚙ settings: `receiver_slot`.
+It must differ from `run_slot`, where exported routes are uploaded.)
 
-If you want to do it by hand, double-click **`scripts\upload_receiver.bat`**.
-It scans for hubs, uploads the receiver to slot 19 and does *not* start it.
+To do it by hand, close the app and run **`scripts\upload_receiver.bat`**
+(Windows) or **`./scripts/upload_receiver.sh`** (macOS/Linux). It scans for
+hubs, uploads the receiver to slot 19 and does *not* start it. Add
+`--hub AA:BB:CC:DD:EE:FF` to pick one hub.
+
+After updating the app, the hub needs the new receiver (protocol 3) once;
+*Connect* does this for you unless automatic upload is turned off.
 
 ## 6. Start the receiver
 
-Again automatic when you click *Connect*. By hand: **`scripts\start_receiver.bat`**.
-When the receiver is running, the hub's light matrix shows an arrow. Press the
-hub's center button to stop it at any time.
+Again automatic when you click *Connect*. By hand: **`scripts\start_receiver.bat`**
+or **`./scripts/start_receiver.sh`**. When the receiver is running, the hub's
+light matrix shows an arrow. Press the hub's center button to stop it at any time.
 
 ## 7. Launch the app
 
-Double-click **`scripts\run.bat`**. A black window opens (leave it open, it is
-the app's engine) and your browser opens the interface. If the browser does not
-open, go to `http://127.0.0.1:8765` in Chrome or Edge.
+Use the start script from the [Quick start](#quick-start-for-a-new-team) table.
+A terminal window opens (leave it open, it is the app's engine) and your
+browser opens the interface. If the browser does not open, go to the address
+printed in that window, normally `http://127.0.0.1:8765`.
+
+- If another program already uses port 8765, the app takes the next free port
+  and prints the address it chose.
+- If the app is **already running**, starting it again just reopens the
+  existing window instead of starting a second copy that would fight over the hub.
+- If `config.json` is broken (for example after a hand edit), the app does not
+  crash: it prints the file, the exact problem and how to fix or reset it.
+
+Options (add them after `run.sh`/`run.bat`, or after `python launcher.py`):
+
+| Option | What it does |
+|---|---|
+| `--check` | Check Python, packages, settings, web files, folders, Bluetooth library and port, then exit. Never touches the robot. |
+| `--port 9000` | Use another port (`0` = any free port). |
+| `--no-browser` | Do not open a browser window. |
+| `--config robots/blue.json` | Use another settings file, for example one per robot. |
+| `--reset-config` | Move the settings file aside (kept as `config.broken-<date>.json`) and write defaults. |
+| `--debug` | Verbose log in the terminal window. |
 
 To quit, click **⏻** in the top right. It requests a stop and disconnects.
-During manual driving with the receiver running, closing the black window
+During manual driving with the receiver running, closing the terminal window
 leaves the receiver's watchdog to stop the motors after communication ceases
 (0.5 s by default). Autonomous programs replace the receiver: closing the app
-or losing Bluetooth does not guarantee that an arbitrary PID program stops.
+or losing Bluetooth does not stop a program that is already running on the hub.
+
+**macOS note.** On macOS the launcher creates a small private host in
+`.venv/FLL Drive Recorder.app` with the required Bluetooth purpose text. It
+uses the same Python framework and venv dependencies; system Python's bundle
+and permission metadata are never edited. It is started through LaunchServices
+so macOS attributes Bluetooth access to that app instead of an embedding editor
+or terminal host. Startup output is in `.venv/drive-recorder.log` and errors in
+`.venv/drive-recorder.err.log`; if the app stops with an error, the end of those
+logs is shown in the Terminal window.
 
 ## 8. Connect over Bluetooth
 
@@ -302,15 +324,15 @@ The **Attachments** box shows each attachment's live position in degrees.
 Ports, names and speed are in ⚙ settings (`attachments`); the speed slider
 uses percent of `ATT_MAX_DEG` (1000 deg/s by default). If no
 motor is plugged in, it shows *no motor*. *Set attachment positions to 0*
-calls the current position 0, the same as your `resetAttachment()`.
+calls the current position 0.
 
 ## 10. Record
 
 1. Put the robot at its start position, facing the way heading 0 should be,
    and put the attachments in their starting position.
 2. Press **R** (or *Start recording*). The app stops the robot, waits for it to
-   settle, **resets the gyro to 0** (like `resetGyro()`) and sets the attachment
-   positions to 0 (like `resetAttachment()`).
+   settle, **resets the gyro to 0** and sets the attachment positions to 0, exactly
+   as the generated program does when it starts.
 3. Drive one movement at a time: hold `W`, let go, hold `D`, let go, and so on.
    Each key press becomes one movement in the timeline on the right.
 4. Press **R** again to stop.
@@ -318,11 +340,9 @@ calls the current position 0, the same as your `resetAttachment()`.
 What is recorded for every movement:
 
 - **Distance in centimeters** = `abs(configured left motor encoder change) / DEG_PER_CM`.
-  Key-hold time is never used. Export converts that distance to the selected
-  PID's supported units: centimeters, motor degrees, or rotations. The bundled
-  legacy PID measures F and takes centimeters; the Blocks template measures B
-  and takes motor degrees before any wiring remap.
-- **Headings** from the gyro in your `getYaw()` frame (clockwise positive),
+  Key-hold time is never used. The generated program turns that back into the
+  same wheel degrees.
+- **Headings** from the gyro (clockwise positive),
   continuous across ±180°.
 - Start and end heading, duration, raw encoder values for the configured left
   and right motors, speed and
@@ -342,66 +362,61 @@ Good to know:
 ### Editing the route
 
 Click a movement to edit it: type, distance, target heading, speed, the
-*slow approach* option (uses `gyroDriveSlow`), and notes. You can also move it
+*slow approach* option (the last 30 % at reduced speed), and notes. You can also move it
 up or down, duplicate, delete, insert a new movement, clear the route, undo and
 redo. *Save route* downloads a `.route.json` file you can open again later.
 
 **Arcs** are recorded with how far **each configured wheel** went and the
-heading at the end. The generated helper takes centimeter wheel distances:
-`gyroArc(left_cm, right_cm, speed, end_heading)`, independently of the PID's
-straight-drive distance units. It requires compatible heading-PID dependencies
-such as `HeadingPID`, `KP_DRIVE`, `MAX_DEG` and `DEG_PER_CM`, keeps the wheels at
-the recorded ratio and lets the gyro steer toward the end heading. Full-program
-export adapts wiring to the selected ports. If you prefer only your own functions,
-select the arc and click **Convert to turn + drive** (same end position and
-heading, straighter path).
+heading at the end. The generated `arc(left_cm, right_cm, speed, heading, sweep)` helper keeps the
+wheels at the recorded ratio and lets the gyro steer through the recorded
+sweep (so arcs past 180° or full circles keep their winding). Select an arc and
+click **Convert to turn + drive** for the same end position and heading on a
+straighter path; inserted or edited arcs convert from their planned geometry.
 
 **Attachment moves** are recorded when you let go of `Q`/`E`/`Z`/`X` and the
-attachment stops. With the bundled PID and default attachment port, an example
-is `attachmentTo(port.C, 241, 40)`. Actual calls and startup resets follow the
-selected PID, ports, and attachment startup settings. Pressing
+attachment stops, for example `attachment(ATTACHMENT_1, ATT1_SIGN, 241, 40)`.
+Startup resets follow the attachment startup settings. Pressing
 the same attachment key twice in a row merges into one move.
 
 ## 11. Export autonomous code
 
-The bottom panel always shows the generated code. This example uses the bundled
-legacy PID, default ports, and centimeter distance arguments. Other profiles
-use their detected function arguments and units:
+The bottom panel always shows the generated program. Its route function looks
+like this; the helpers it calls are defined above it in the same file:
 
 ```python
-def recorded_run():
-    resetGyro()
-    resetAttachment(port.C)
-    gyroDrive(35.2, 30, 0)          # #1 Forward, 35.2 cm (port F: 667 deg)
-    gyroArc(6.5, 13.3, 25, -34)     # #2 Forward-left arc
-    doubleTurn(90, right, 15)       # #3 Pivot right
-    gyroDrive(22.8, -25, 90)        # #4 Reverse
-    attachmentTo(port.C, 198, 40)   # #5 Attachment C
+async def recorded_run():
+    await reset_gyro()
+    await attachment_startup(ATTACHMENT_1, 'zero', 0, 200, 5000, True)
+    await drive(35.2, 30, 0)              # #1 Forward, 35.2 cm (port F: 667 deg)
+    await arc(6.5, 13.3, 25, -34, -34)    # #2 Forward-left arc
+    await turn(90, 124, 15)               # #3 Pivot right
+    await drive(22.8, -25, 90)            # #4 Reverse
+    if not await attachment(ATTACHMENT_1, ATT1_SIGN, 198, 40):  # #5 Attachment C
+        raise RuntimeError('Attachment movement #5 did not reach its position')
 ```
 
 Rules the generator follows:
 
-- Route headings are **absolute** gyro headings. Generated turn arguments honor
-  the selected PID's absolute/relative turn contract.
+- Route headings are **absolute** gyro headings; `turn(heading, sweep, speed)`
+  also receives the recorded turn so turns past 180° keep their direction and
+  turns across ±180° take the recorded short way.
 - Reverse = **positive distance, negative speed**. Distances are never negative.
-- Turn direction comes from the recorded turn where the PID contract requires
-  it. The bundled `doubleTurn` decides direction from the heading error.
+- Every movement ends on completion, stall (no progress for 0.8 s) or a
+  deadline derived from its length, and always stops its motors. A stuck
+  attachment stops the run before the robot drives on.
+- The program imports only `hub`, `motor`, `motor_pair`, `runloop` and `time`
+  and is checked to be self-contained before it is shown or exported.
 
 Buttons:
 
-- **Copy code** copies the route function (or the full program, depending on
-  the tab) so you can paste it into your SPIKE App project.
-- **Export .py** downloads a complete program: your PID file + the generated
-  route + `main()`. A copy is also saved in the `exports` folder. **Exporting
-  never runs anything.** In the export:
-  - your top-level `run5()` line is commented out so it does not run instead
-    of the route (this is reported at the top of the file);
-  - if you changed a calibration value in the app (for example `DEG_PER_CM`),
-    the exported copy uses the new value and says so next to it. Your PID file
-    itself is never changed.
-- **Preview (simulated)** runs the exported program, including your real PID
-  functions, in the physics simulator and draws the path it would drive in
-  purple. Use it to catch mistakes before the robot moves.
+- **Copy code** copies the complete program so you can paste it into a SPIKE
+  App Python project.
+- **Export .py** downloads the same program. A copy is also saved in the
+  `exports` folder. **Exporting never runs anything.** Wiring, motor
+  directions and calibration from Robot setup are written at the top.
+- **Preview (simulated)** runs the exported program in the physics simulator
+  and draws the path it would drive in purple. Use it to catch mistakes before
+  the robot moves.
 - **Run on robot…** (real robot only) uploads the program to slot 18 and
   starts it after you tick a safety checkbox. Afterwards click *Restart
   receiver* to drive manually again.
@@ -443,7 +458,7 @@ READY*, and everything else (simulator, editor, code generation) still works.
 
 The text protocol between the app and the receiver is documented in
 `hub/protocol.py` (`D` drive, `S` stop, `H` heartbeat, `Z` reset gyro, `T`
-telemetry). The receiver reads the same values your PID code reads:
+telemetry). The receiver reads the same values the generated program reads:
 `motor.relative_position()` for the configured motor ports and
 `motion_sensor.tilt_angles()[0]` for yaw. F/E are the legacy defaults.
 
@@ -461,12 +476,11 @@ for 0.5 s**. These are default timeouts. The watchdog runs inside `receiver.py`
 and does not depend on the laptop remaining alive or Bluetooth staying connected.
 
 **Autonomous execution:** the generated program replaces the receiver, so the
-receiver watchdog and manual-input leases do not protect arbitrary PID loops.
-App stop actions request a hub program stop while communication is available;
-laptop failure or Bluetooth loss does not guarantee an autonomous stop. An
-export depends on its PID's own timeouts and cleanup. The bundled legacy PID
-retains unbounded drive/turn loops; preview process timeouts do not add a physical
-watchdog to those exports.
+receiver watchdog and manual-input leases do not apply. Every generated
+movement has its own stall and deadline exit and stops its motors, and the
+program stops all motors when it ends or fails. App stop actions request a hub
+program stop while communication is available; the hub's center button also
+stops it.
 
 Manual controls stay disabled until the receiver handshake completes. Manual
 drive speed is capped by the app **and** receiver (`MAX_DEG * MAX_DRIVE_PCT / 100`,
@@ -487,43 +501,42 @@ real driving, and native Windows/Linux execution remain unverified. The CI
 matrix defines checks, not evidence that they ran remotely.
 
 The historical findings in [BUG_REPORT.md](BUG_REPORT.md) describe the original
-commit, not a claim that all findings are fixed. The following limitations
-describe the unchanged bundled legacy PID, not every imported PID:
+commit, not a claim that all findings are fixed.
 
-1. **The ±180° wrap.** If SPIKE's yaw reads from -180 to +180 (a community
-   report says it does), your `doubleTurn` and `HeadingPID` use
-   `heading - getYaw()` without wrapping. A turn from 170° to -170° (20°
-   clockwise) would make doubleTurn spin 340° the other way, and gyroDrive near
-   180° could see a 360° error and jerk. The generator warns about both. Keep
-   routes within about ±170°, or ask me to add an optional wrap-safe version.
-2. **No pause between movements.** gyroDrive ends with `stop(HOLD)` and the
-   next function starts at once. In the simulator the robot is still rolling
-   and drifts a few cm per move. This may or may not match your real robot. If
-   your replays drift, set ⚙ `codegen → settle_ms` to 150 to put a short
-   `time.sleep_ms(150)` between generated movements. Your functions stay as they are.
-3. Your run functions pass speeds like 80 and 100. Your gyroDrive caps them at
-   `MAX_DRIVE_PCT` (40), so those runs already drive at 40 %. Not a bug, just
-   worth knowing.
-4. `doubleTurn` with a negative speed would misbehave in `limitTurnSpeed`. The
-   generator always passes positive turn speeds.
+1. **Settling between movements.** Drives decelerate into their target, so the
+   next movement starts from (nearly) rest. If replays still drift on your
+   robot, set ⚙ `codegen → settle_ms` to 150 to pause between movements.
+2. Drive and arc speeds are capped at `MAX_DRIVE_PCT` (40 % by default); the
+   generator warns when a recorded speed is above it.
 
 Other limitations: the simulator is a model (no wheel slip, perfect gyro);
 the position on the field for a real robot is estimated from gyro + encoders;
-`gyroArc` is new code, so test arcs with the wheels lifted first; if you move an
-attachment while driving, the export does them one after the other;
-`gyroDriveSlow` is never chosen automatically, tick *slow approach* where you
-want it.
+test new routes with the wheels lifted first; if you move an attachment while
+driving, the export does them one after the other; *slow approach* is never
+chosen automatically, tick it where you want it.
 
 ## 16. Troubleshooting
 
+Start with the setup check: `./scripts/run.sh --check` (Windows:
+`scripts\run.bat --check`). Every `FAIL` line says how to fix it.
+
 | Problem | Try |
 |---|---|
-| `Python was not found` | Reinstall Python with *Add python.exe to PATH* ticked. |
-| No hubs found | Close the SPIKE App, press the hub's Bluetooth button, scan again. Check Windows Bluetooth is on. |
+| `Python was not found` (Windows) | Reinstall Python with *Add python.exe to PATH* ticked, then rerun `install.bat`. |
+| *needs Python 3.11 or newer* | Install a newer Python. On macOS/Linux: `PYTHON=python3.12 ./scripts/install.sh`. |
+| *The existing .venv needs a working Python 3.11+* | Close the app, rename the `.venv` folder (for example to `.venv-old`), rerun the installer. |
+| *Missing Python package* | Rerun the installer; it installs the pinned packages into `.venv`. |
+| *the settings file is invalid* | Fix the value it names in `config.json`, restore `config.json.bak`, or start fresh with `--reset-config`. |
+| The browser shows *Use the localhost address printed by the launcher* | Open exactly the `http://127.0.0.1:…` address from the terminal window, not a network name or IP address. |
+| *Cross-origin robot control is not allowed* | The app was opened from another page or address. Open the printed address directly in a new tab. |
+| Port 8765 busy | The app picks the next free port; read the address in the terminal window. |
+| The app opens an old window instead of starting | It is already running. Use that window, or click ⏻ there and start again. |
+| No hubs found | Close the SPIKE App, press the hub's Bluetooth button, scan again. Check that Bluetooth is on (macOS: allow *FLL Drive Recorder* under Privacy & Security → Bluetooth; Linux: `systemctl status bluetooth`). |
+| *incompatible receiver protocol* | The hub has the receiver from an older version. Connect with *upload receiver on connect* on, or run `upload_receiver` once (see [Upload the receiver](#5-upload-the-receiver)). |
 | *receiver did not report READY* | Update the hub in SPIKE App 3, then retry. Look at the log for a hub console message. |
 | Robot drives backwards on W | Swap `left_port` and `right_port` in settings, or check your motor pair wiring. |
 | Turns go the wrong way | Check the hub is mounted flat with the same face up as in your runs. |
-| Port 8765 busy | The app picks the next free port; read the address in the black window. |
+| macOS: the window closes right away | Read `.venv/drive-recorder.log` and `.venv/drive-recorder.err.log`; the launcher also prints their last lines. |
 
 ## 17. Project layout
 
@@ -537,20 +550,59 @@ FLLDriveRecorder/
     controller.py         keys -> safe commands, recording, editing, export
     recorder.py           telemetry -> movements (encoder + gyro)
     route_model.py        movements, undo/redo, JSON, arc conversion
-    code_generator.py     route -> your PID calls; full program export
+    code_generator.py     route -> self-contained SPIKE program
+    program_check.py      checks a program needs nothing that is not on the hub
     robot_connection.py   BLE/USB transport, LEGO protocol session, receiver client
     lego_protocol.py      official framing + messages (LEGO docs)
     simulator.py          simulator mode (runs the real receiver.py)
     spike_sim_runtime.py  fake SPIKE modules + physics, used by simulator/preview/tests
     hub_tools.py          command line upload/start/stop (used by the .bat files)
-    settings.py           config.json + reading constants from your PID file
+    settings.py           config.json (robot wiring, calibration, preferences)
     web/                  index.html, style.css, app.js
   hub/
     receiver.py           runs ON THE HUB during manual driving
     protocol.py           app <-> receiver text protocol
-    robot_pid.py          your PID file (read only)
-    original_backup/      untouched copy of your PID file
-  tests/                  pytest suite (simulated hub)
-  scripts/                install.bat, run.bat, upload_receiver.bat, start_receiver.bat, run_tests.bat
+  tests/                  pytest + Node suites (simulated hub, real local server, launcher, scripts)
+  scripts/                install/run/run_tests/upload_receiver/start_receiver for .bat (Windows),
+                          .sh (macOS/Linux) and .command (macOS double-click)
+  audit/  verification/   historical review evidence (not part of the test run)
   exports/  routes/       your exported programs and saved routes
 ```
+
+## 18. For developers
+
+Everything runs offline with the simulator; no hub is needed.
+
+```sh
+./scripts/run_tests.sh                      # Windows: scripts\run_tests.bat  (pytest)
+node scripts/run_node_tests.cjs             # browser logic tests (Node 22+)
+python -m pip install ruff==0.17.6 && ruff check .   # bug-finding lint (see ruff.toml)
+python launcher.py --check                  # what the installer checks
+```
+
+- All Python tests live in `tests/` (pytest collects only that folder; a CI
+  guard fails if a test file appears anywhere else). Node tests are
+  `tests/test_*.cjs`.
+- `tests/test_launcher.py` starts the real `launcher.py` process;
+  `tests/test_end_to_end_smoke.py` records, saves, exports and previews a route
+  through the real HTTP/WebSocket server; `tests/test_server_boundary.py` covers
+  the local-only security rules; `tests/test_scripts.py` checks the install and
+  run scripts, including the Windows ones CI cannot double-click.
+- CI (`.github/workflows/desktop-tests.yml`) runs lint and syntax checks once,
+  then the setup check, pytest and the Node tests on Windows, macOS and Linux
+  with Python 3.11 and 3.14 (plus 3.13 on Linux).
+- Pass `--direct` to run the launcher on macOS without the Bluetooth app host
+  (scripts and CI). Bluetooth scanning may then be refused by macOS.
+
+**Local server security.** The server binds to `127.0.0.1` only and every
+request must name a loopback host (`127.0.0.1`, `localhost`, `[::1]`), which
+defeats DNS rebinding. A browser `Origin` must equal the app's own origin, for
+HTTP and the WebSocket. Control endpoints (`/api/*`, `/ws`) also refuse requests
+that browsers mark `Sec-Fetch-Site: cross-site`/`same-site`, and `POST` bodies
+must be `application/json`, which HTML forms cannot send. No CORS headers are
+ever granted, responses carry `Cross-Origin-Resource-Policy: same-origin`, and
+the page cannot be framed. Mutating API calls accept only `POST`.
+
+The baseline audit in `BUG_REPORT.md` refers to the original commit;
+implementation changes and verification are documented separately in
+`IMPLEMENTATION.md` rather than changing the historical evidence.

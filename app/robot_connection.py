@@ -10,6 +10,7 @@ Layers:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Callable
@@ -39,6 +40,42 @@ class ProgramStopRejected(HubError):
 # --------------------------------------------------------------------------
 # Transports
 # --------------------------------------------------------------------------
+BLE_CONNECT_ATTEMPTS = 3
+BLE_RETRY_DELAYS = (0.4, 1.0)
+
+_NOT_FOUND_HINT = ("Make sure the hub is on, its Bluetooth light is blinking (press the Bluetooth button), "
+                   "it is within a few metres, and the LEGO SPIKE App is closed.")
+
+
+def explain_ble_error(error: BaseException, address: str = "") -> str:
+    """A short, actionable message for a Bluetooth failure (bleak exception names
+    are matched by name so the transport works without importing bleak.exc)."""
+    name = type(error).__name__
+    text = str(error).strip()
+    lowered = text.lower()
+    where = f" {address}" if address else ""
+    if name == "BleakBluetoothNotAvailableError" or "bluetooth is turned off" in lowered \
+            or "powered off" in lowered or "no bluetooth adapter" in lowered or "adapter" in lowered and "not" in lowered:
+        return "Bluetooth is off or unavailable on this computer. Turn Bluetooth on and try again."
+    if "not authorized" in lowered or "unauthorized" in lowered or "permission" in lowered:
+        return ("This app is not allowed to use Bluetooth. Allow Bluetooth access for the launcher "
+                "(macOS: System Settings > Privacy & Security > Bluetooth) and try again.")
+    if name == "BleakDeviceNotFoundError" or "not found" in lowered or "was not found" in lowered:
+        return f"Hub{where} was not found. {_NOT_FOUND_HINT}"
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)) or "timeout" in lowered or "timed out" in lowered:
+        return f"Timed out connecting to the hub{where}. {_NOT_FOUND_HINT}"
+    return f"Bluetooth connection to the hub{where} failed ({name}{': ' + text if text else ''}). {_NOT_FOUND_HINT}"
+
+
+def _retryable_ble_error(error: BaseException) -> bool:
+    if isinstance(error, (HubError, asyncio.CancelledError)) or not isinstance(error, Exception):
+        return False
+    lowered = str(error).lower()
+    # Missing adapters/permissions do not fix themselves within a second.
+    return not (type(error).__name__ == "BleakBluetoothNotAvailableError" or "not authorized" in lowered or
+                "powered off" in lowered or "turned off" in lowered or "permission" in lowered)
+
+
 class BleTransport:
     def __init__(self, address: str):
         self.address = address
@@ -50,22 +87,68 @@ class BleTransport:
         self.name = address
 
     @staticmethod
-    async def scan(timeout: float = 5.0) -> list[dict]:
+    async def scan(timeout: float = 5.0, *, settle: float = 1.5, name: str | None = None) -> list[dict]:
+        """Find advertising SPIKE hubs, strongest signal first.
+
+        Returns `settle` seconds after the first hub appears (or immediately when
+        the hub called `name` appears) instead of always waiting `timeout`.
+        """
         from bleak import BleakScanner
-        found = await BleakScanner.discover(timeout=timeout, return_adv=True)
-        hubs = []
-        for dev, adv in found.values():
-            if L.SERVICE_UUID in [u.lower() for u in adv.service_uuids]:
-                hubs.append({"address": dev.address, "name": adv.local_name or dev.name or "SPIKE hub",
-                             "rssi": adv.rssi})
-        hubs.sort(key=lambda h: -(h["rssi"] or -999))
-        return hubs
+        hubs: dict[str, dict] = {}
+        first_seen = asyncio.Event()
+        wanted = asyncio.Event()
+
+        def seen(device, adv):
+            if L.SERVICE_UUID not in [u.lower() for u in (adv.service_uuids or [])]:
+                return
+            hub_name = adv.local_name or device.name or "SPIKE hub"
+            hubs[device.address] = {"address": device.address, "name": hub_name, "rssi": adv.rssi}
+            first_seen.set()
+            if name is not None and hub_name == name:
+                wanted.set()
+
+        try:
+            scanner = BleakScanner(detection_callback=seen)
+        except Exception as error:
+            raise HubError(explain_ble_error(error)) from error
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, timeout)
+        try:
+            async with scanner:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(first_seen.wait(), max(0.0, deadline - loop.time()))
+                if first_seen.is_set() and not wanted.is_set():
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(wanted.wait(),
+                                               max(0.0, min(deadline, loop.time() + settle) - loop.time()))
+        except HubError:
+            raise
+        except Exception as error:
+            raise HubError(explain_ble_error(error)) from error
+        return sorted(hubs.values(), key=lambda h: -(h["rssi"] if h["rssi"] is not None else -999))
 
     async def open(self):
+        """Connect, retrying transient radio failures with a short backoff."""
+        for attempt in range(BLE_CONNECT_ATTEMPTS):
+            try:
+                await self._open_once()
+                return
+            except BaseException as error:
+                if attempt + 1 >= BLE_CONNECT_ATTEMPTS or not _retryable_ble_error(error):
+                    if isinstance(error, Exception) and not isinstance(error, HubError):
+                        raise HubError(explain_ble_error(error, self.address)) from error
+                    raise
+                log.info("BLE connect attempt %d failed (%r); retrying", attempt + 1, error)
+                await asyncio.sleep(BLE_RETRY_DELAYS[min(attempt, len(BLE_RETRY_DELAYS) - 1)])
+
+    async def _open_once(self):
         from bleak import BleakClient
         # These handlers carry HubConnection's generation; never resolve them on a later open.
         on_data, on_disconnect = self.on_data, self.on_disconnect
-        client = BleakClient(self.address, disconnected_callback=lambda c: on_disconnect(),
+        # A failed attempt's late disconnect callback must not tear down the
+        # retry that follows it on the same connection generation.
+        live = [True]
+        client = BleakClient(self.address, disconnected_callback=lambda c: on_disconnect() if live[0] else None,
                              timeout=15.0)
         self.client = client
         try:
@@ -77,6 +160,7 @@ class BleTransport:
             self.packet_size = min(self.packet_size, self.max_write_size)
             await client.start_notify(L.TX_CHAR_UUID, lambda ch, data: on_data(bytes(data)))
         except BaseException:
+            live[0] = False
             try:
                 await asyncio.wait_for(client.disconnect(), 3.0)
             except Exception:
@@ -178,7 +262,8 @@ class HubConnection:
         self._upload_lock = asyncio.Lock()
         self._response_locks = {}
         self._start_guard: ContextVar[Callable[[], None] | None] = ContextVar("program_start_guard", default=None)
-        self._poisoned = set()
+        # Response id -> replies still owed by the hub for timed-out/unawaited requests.
+        self._poisoned: dict[int, int] = {}
         self._generation = 0
         self._active = True
 
@@ -221,11 +306,21 @@ class HubConnection:
                 continue
             kind = msg[0]
             waiters = self._waiters.get(kind)
+            consumed = False
             while waiters:
                 fut = waiters.pop(0)
                 if not fut.done():
                     fut.set_result(msg)
+                    consumed = True
                     break
+            if not consumed and kind in self._poisoned:
+                # Requests of a poisoned kind are refused, so the owed replies
+                # are counted exactly. Once every late reply has arrived the
+                # stream is back in step and requests proceed without reconnect.
+                self._poisoned[kind] -= 1
+                if self._poisoned[kind] <= 0:
+                    del self._poisoned[kind]
+                    log.info("late hub reply 0x%02X resynchronized the request stream", kind)
             try:
                 if kind == L.TUNNEL_MESSAGE:
                     if len(msg) < 3 or int.from_bytes(msg[1:3], "little") != len(msg) - 3:
@@ -274,6 +369,9 @@ class HubConnection:
                 self.on_disconnect()
                 raise
 
+    def _owe_reply(self, response_id: int):
+        self._poisoned[response_id] = self._poisoned.get(response_id, 0) + 1
+
     async def request(self, payload: bytes, response_id: int, timeout: float = 5.0,
                       *, guard: Callable[[], None] | None = None) -> bytes:
         fut = None
@@ -285,19 +383,20 @@ class HubConnection:
                     if guard is not None:
                         guard()
                     if response_id in self._poisoned:
-                        raise HubError("ambiguous earlier hub reply; reconnect before retrying")
+                        raise HubError("ambiguous earlier hub reply still outstanding; "
+                                       "retry in a moment or reconnect")
                     fut = asyncio.get_running_loop().create_future()
                     self._waiters.setdefault(response_id, []).append(fut)
                     sent = True
                     await self.send(payload, guard=guard)
                     return await fut
         except asyncio.TimeoutError:
-            if sent:
-                self._poisoned.add(response_id)
+            if sent and not (fut is not None and fut.done() and not fut.cancelled()):
+                self._owe_reply(response_id)
             raise HubError(f"hub did not answer message 0x{payload[0]:02X}") from None
         except asyncio.CancelledError:
-            if sent:
-                self._poisoned.add(response_id)
+            if sent and not (fut is not None and fut.done() and not fut.cancelled()):
+                self._owe_reply(response_id)
             raise
         finally:
             if fut is not None:
@@ -326,7 +425,11 @@ class HubConnection:
             if generation == self._generation:
                 self._invalidate("hub connection setup failed")
             raise
-        self.info = L.parse_info_response(await self.request(L.info_request(), L.INFO_RESPONSE))
+        try:
+            self.info = L.parse_info_response(await self.request(L.info_request(), L.INFO_RESPONSE))
+        except ValueError as error:
+            raise HubError(f"hub sent an invalid info response ({error}); "
+                           "is this a SPIKE Prime hub with SPIKE App 3 firmware?") from None
         if self.info.max_packet_size < 1 or self.info.max_message_size < 2:
             raise HubError("hub advertised invalid packet/message limits")
         self.t.packet_size = min(self.info.max_packet_size,
@@ -381,7 +484,9 @@ class HubConnection:
         payload = L.program_flow_request(True, slot)
         if L.PROGRAM_FLOW_RESPONSE in self._poisoned:
             await self.send(payload)  # best effort STOP, without claiming a late ACK confirms it
-            raise HubError("program stop unconfirmed; reconnect required")
+            self._owe_reply(L.PROGRAM_FLOW_RESPONSE)
+            raise HubError("program stop unconfirmed: an earlier hub reply is still outstanding; "
+                           "retry in a moment or reconnect")
         response = await self.request(payload, L.PROGRAM_FLOW_RESPONSE, timeout=3)
         if len(response) != 2 or response[0] != L.PROGRAM_FLOW_RESPONSE or response[1] not in (0, 1):
             raise HubError(f"invalid program STOP response: {response.hex(' ')}")
@@ -468,6 +573,7 @@ class ReceiverClient:
                         fut.set_result(msg)
                 self._notify(self.on_telemetry, msg)
             elif isinstance(msg, P.Ready):
+                self.ready_proto = msg.proto
                 self.ready_error = "" if msg.proto == P.PROTOCOL_VERSION else "incompatible receiver protocol"
                 self.ready.set()
                 self._notify(self.on_event, f"Receiver ready (protocol {msg.proto})")
@@ -674,13 +780,19 @@ class RealRobot(ReceiverClient):
                             "the tunnel API may be unavailable on this firmware.") from None
         self._check_program(generation)
         if self.ready_error:
-            raise HubError(self.ready_error)
+            raise HubError(f"{self.ready_error}: the hub runs receiver protocol {getattr(self, 'ready_proto', '?')}, "
+                           f"this app needs {P.PROTOCOL_VERSION}. Enable 'upload receiver on connect' or run "
+                           "the upload_receiver script, then reconnect.")
         cal = self.settings.cal
         max_dps = self.settings.pct_to_dps(cal["MAX_DRIVE_PCT"])
         if not await self.configure(max_dps, hub_cfg["watchdog_ms"], hub_cfg["telemetry_ms"]):
             raise HubError("receiver did not confirm its safety settings")
         self._check_program(generation)
-        await asyncio.wait_for(self.telemetry_received.wait(), 2.0)
+        try:
+            await asyncio.wait_for(self.telemetry_received.wait(), 2.0)
+        except asyncio.TimeoutError:
+            raise HubError("receiver started but sent no telemetry; check the motors on the drive ports "
+                           "and the hub console, then reconnect") from None
         self._check_program(generation)
         self.receiver_active = True
         self._program_slot = None

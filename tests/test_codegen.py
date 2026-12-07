@@ -1,18 +1,17 @@
-"""Code generation uses YOUR functions with absolute headings."""
+"""Code generation: a self-contained SPIKE program built only from the route and robot settings."""
 import ast
-import hashlib
+import math
 
 import pytest
 
-from app.code_generator import build_program, generate_route_code, patch_constants
+from app.code_generator import build_program, generate_route_code
 from app.route_model import Movement, Route
-from tests.conftest import PID_PATH
+from app.spike_sim_runtime import simulate_program
 
 
 @pytest.fixture(autouse=True)
-def legacy_startup(settings):
-    """Retain regression coverage for saved settings predating startup profiles."""
-    settings.data.pop("startup", None)
+def no_startup(settings):
+    settings.section("startup").update(att1_mode="none", att2_mode="none")
 
 
 def route_from(*moves):
@@ -24,7 +23,7 @@ def route_from(*moves):
 
 def body(code):
     tree = ast.parse(code)
-    route = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "recorded_run")
+    route = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "recorded_run")
     return [ln.strip().split("  #")[0] for ln in code.splitlines()[route.lineno:route.end_lineno]]
 
 
@@ -38,95 +37,164 @@ def example_route():
     )
 
 
+def run(route, settings):
+    result = simulate_program(build_program(route, settings).text, settings)
+    assert result["status"] == "finished", result["error"]
+    return result
+
+
 def test_spec_example(settings):
     gen = generate_route_code(example_route(), settings)
     assert body(gen.code) == [
-        "resetGyro()",
-        "gyroDrive(35.2, 30, 0)",
-        "doubleTurn(90, right, 30)",
-        "gyroDrive(22.8, -25, 90)",
-        "doubleTurn(180, right, 25)",
-        "gyroDrive(41, 30, 180)",
+        "await reset_gyro()",
+        "await drive(35.2, 30, 0)",
+        "await turn(90, 89.7, 30)",
+        "await drive(22.8, -25, 90)",
+        "await turn(180, 89.9, 25)",
+        "await drive(41, 30, 180)",
     ]
-    assert gen.code.startswith("# Generated")
-    assert "def recorded_run():" in gen.code
-    # 180 is right on the getYaw() wrap point: the user must be warned
-    assert any("near +/-180" in w for w in gen.warnings)
+    assert gen.code.startswith("# ====")
+    assert gen.code.rstrip().endswith("runloop.run(main())")
+    assert "async def recorded_run():" in gen.code
 
 
-def test_headings_are_absolute_not_relative(settings):
-    r = route_from(
-        Movement(type="pivot_right", target_heading=90, speed=30, start_heading=0, end_heading=90),
-        Movement(type="pivot_right", target_heading=135, speed=30, start_heading=90, end_heading=135),
-        Movement(type="pivot_left", target_heading=-45, speed=30, start_heading=135, end_heading=-45),
-    )
-    lines = body(generate_route_code(r, settings).code)
-    assert lines[1:] == ["doubleTurn(90, right, 30)", "doubleTurn(135, right, 30)", "doubleTurn(-45, left, 30)"]
+def test_program_has_no_pid_dependency_and_uses_settings_wiring(settings):
+    settings.data["hub"].update(left_port="A", right_port="B", right_inverted=True)
+    settings.data["attachments"].update(att1_port="C", att2_port="D", att1_inverted=True)
+    settings.cal["DEG_PER_CM"] = 20.5
+    text = build_program(example_route(), settings).text
+    for line in ("LEFT_WHEEL = port.A", "RIGHT_WHEEL = port.B", "RIGHT_SIGN = -1", "LEFT_SIGN = 1",
+                 "ATT1_SIGN = -1", "DEG_PER_CM = 20.5"):
+        assert line in text
+    for retired in ("gyroDrive", "doubleTurn", "KP_DRIVE", "robot_pid", "PID"):
+        assert retired not in text
+    imports = {getattr(n, "module", None) or a.name for n in ast.walk(ast.parse(text))
+               if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    assert imports == {"hub", "motor", "motor_pair", "runloop", "time"}
+
+
+def test_example_route_replays_in_simulator(settings):
+    result = run(example_route(), settings)
+    x, y, heading = result["final"]
+    # 35.2 north, face east and back 22.8 west, then 41 south: ends ~(-22.8, -5.8) at 180.
+    assert math.hypot(x + 22.8, y - (35.2 - 41)) < 3
+    assert abs(((heading - 180) + 180) % 360 - 180) < 2
 
 
 def test_never_negative_distance(settings):
     r = route_from(Movement(type="reverse", distance_cm=-20, target_heading=0, speed=40))
-    assert body(generate_route_code(r, settings).code)[1] == "gyroDrive(20, -40, 0)"
+    assert body(generate_route_code(r, settings).code)[1] == "await drive(20, -40, 0)"
 
 
-def test_slow_flag_uses_gyroDriveSlow(settings):
+def test_slow_flag_uses_slow_approach(settings):
     r = route_from(Movement(type="forward", distance_cm=12.5, target_heading=-30, speed=20, slow=True))
-    assert body(generate_route_code(r, settings).code)[1] == "gyroDriveSlow(12.5, 20, -30)"
+    assert body(generate_route_code(r, settings).code)[1] == "await drive(12.5, 20, -30, slow=True)"
 
 
 def test_heading_over_180_is_normalised(settings):
     r = route_from(Movement(type="forward", distance_cm=10, target_heading=270, speed=20))
-    assert body(generate_route_code(r, settings).code)[1] == "gyroDrive(10, 20, -90)"
+    assert body(generate_route_code(r, settings).code)[1] == "await drive(10, 20, -90)"
 
 
-def test_wrap_problem_is_detected(settings):
-    # recorded: +20 degrees clockwise from 170 to 190, but doubleTurn(-170) from 170
-    # would spin -340 because the user's turn does not wrap.
+def test_turns_across_the_wrap_take_the_recorded_direction(settings):
+    # Recorded +20 degrees clockwise from 170 to 190: must not spin -340 (K001).
     r = route_from(
         Movement(type="pivot_right", target_heading=170, speed=30, start_heading=0, end_heading=170),
         Movement(type="pivot_right", target_heading=190, speed=30, start_heading=170, end_heading=190),
     )
-    gen = generate_route_code(r, settings)
-    assert "doubleTurn(-170, right, 30)" in gen.code
-    assert any("will turn -340" in w for w in gen.warnings)
+    assert body(generate_route_code(r, settings).code)[1:] == ["await turn(170, 170, 30)", "await turn(-170, 20, 30)"]
+    result = run(r, settings)
+    assert abs(result["final"][2] - 190) < 2  # continuous simulator heading: no extra revolution
 
 
-def test_arcs_use_gyroArc_with_both_wheel_distances(settings, pid_source):
+def test_turn_longer_than_half_a_circle_keeps_direction(settings):
+    r = route_from(Movement(type="pivot_left", target_heading=90, speed=30, start_heading=0, end_heading=-270))
+    assert body(generate_route_code(r, settings).code)[1] == "await turn(90, -270, 30)"
+    assert abs(run(r, settings)["final"][2] + 270) < 2
+
+
+def test_edited_turn_target_turns_short_way_from_planned_heading(settings):
+    r = route_from(Movement(type="pivot_right", target_heading=90, speed=30, start_heading=0, end_heading=90))
+    r.update(0, {"target_heading": 45})
+    assert body(generate_route_code(r, settings).code)[1] == "await turn(45, 45, 30)"
+
+
+def test_arcs_use_both_wheel_distances_and_signed_sweep(settings):
     r = route_from(
         Movement(type="arc_fwd_left", distance_cm=6.3, right_cm=15.8, speed=30, start_heading=0,
                  end_heading=-40, target_heading=-40),
         Movement(type="arc_rev_right", distance_cm=12, right_cm=4.8, speed=25, start_heading=-40,
-                 end_heading=-10, target_heading=-10))
+                 end_heading=-70, target_heading=-70))
     gen = generate_route_code(r, settings)
-    assert body(gen.code)[1:] == ["gyroArc(6.3, 15.8, 30, -40, -40)", "gyroArc(12, 4.8, -25, -10, 30)"]
-    assert "gyroDrive" not in gen.code          # never silently turned into a straight drive
+    assert body(gen.code)[1:] == ["await arc(6.3, 15.8, 30, -40, -40)", "await arc(12, 4.8, -25, -70, -30)"]
     assert gen.arcs == 2
-    text = build_program(pid_source, r, settings).text
-    assert text.count("def gyroArc(leftCm, rightCm, speed, target, sweep=None):") == 1
-    assert "def doubleTurn(heading, direction, speed):" in text      # theirs untouched
-    compile(text, "x.py", "exec")
+    assert abs(run(r, settings)["final"][2] + 70) < 5  # gyro steers inconsistent wheel data towards the target
 
 
-def test_no_arc_helper_without_arcs(settings, pid_source):
-    text = build_program(pid_source, example_route(), settings).text
-    assert "def gyroArc" not in text
+def test_full_circle_arc_keeps_winding(settings):
+    # B031: a 360.4 degree arc ending near its start must not become a long straight.
+    r = route_from(Movement(type="arc_fwd_left", distance_cm=20, right_cm=90, start_heading=0,
+                            end_heading=-360.4, target_heading=-0.4, speed=30))
+    x, y, heading = run(r, settings)["final"]
+    assert math.hypot(x, y) < 5 and heading < -350
 
 
-def test_attachments_generate_reset_and_attachmentTo(settings, pid_source):
+def test_attachments_reset_and_move_with_failure_check(settings):
+    settings.section("attachments")["att_max_deg"] = 500  # B007: calibration reaches export
     r = route_from(
         Movement(type="forward", distance_cm=20, speed=30),
         Movement(type="attachment", port="C", position=198, speed=60),
         Movement(type="attachment", port="D", position=-90, speed=40),
     )
-    lines = body(generate_route_code(r, settings).code)
-    assert lines == ["resetGyro()", "resetAttachment(port.C)", "resetAttachment(port.D)",
-                     "gyroDrive(20, 30, 0)", "if (attachmentTo(port.C, 198, 60)) is False:",
-                     "raise RuntimeError('Attachment movement #2 failed')",
-                     "if (attachmentTo(port.D, -90, 40)) is False:",
-                     "raise RuntimeError('Attachment movement #3 failed')"]
-    compile(build_program(pid_source, r, settings).text, "x.py", "exec")
-    with pytest.raises(ValueError):
-        build_program(pid_source.replace("def attachmentTo", "def renamedTo"), r, settings)
+    settings.data.pop("startup")
+    text = generate_route_code(r, settings).code
+    assert body(text) == ["await reset_gyro()", "motor.reset_relative_position(ATTACHMENT_1, 0)",
+                          "motor.reset_relative_position(ATTACHMENT_2, 0)", "await drive(20, 30, 0)",
+                          "if not await attachment(ATTACHMENT_1, ATT1_SIGN, 198, 60):",
+                          "raise RuntimeError('Attachment movement #2 did not reach its position')",
+                          "if not await attachment(ATTACHMENT_2, ATT2_SIGN, -90, 40):",
+                          "raise RuntimeError('Attachment movement #3 did not reach its position')"]
+    assert "ATT_MAX_DEG = 500" in text
+
+
+def test_long_attachment_move_is_not_truncated(settings):
+    # B003: 1800 degrees at 40 % used to stop at a fixed 3 s timeout.
+    r = route_from(Movement(type="attachment", port="C", position=1800, speed=40),
+                   Movement(type="forward", distance_cm=5, speed=30))
+    result = simulate_program(build_program(r, settings).text + "\nprint(motor.relative_position(port.C))", settings)
+    assert result["status"] == "finished", result["error"]
+    assert abs(int(result["console"][-1]) - 1800) <= 3
+
+
+def test_stalled_attachment_aborts_and_stops(settings):
+    r = route_from(Movement(type="attachment", port="C", position=90, speed=40),
+                   Movement(type="forward", distance_cm=30, speed=30))
+    text = build_program(r, settings).text.replace("motor.run_to_relative_position(p, target, velocity)", "pass")
+    result = simulate_program(text, settings)
+    assert result["status"] == "error" and "did not reach" in result["error"]
+    assert result["final"][1] < 1  # the drive after the failed attachment never started
+
+
+def test_blocked_drive_ends_movement_and_stops_motors(settings):
+    # B002: a stalled drive must not loop forever with motors applied.
+    r = route_from(Movement(type="forward", distance_cm=30, speed=30),
+                   Movement(type="pivot_right", target_heading=90, speed=30, start_heading=0, end_heading=90))
+    text = build_program(r, settings).text.replace(
+        "def tank(left, right):\n", "def tank(left, right):\n    return\n", 1)
+    result = simulate_program(text, settings, limit_s=30)
+    assert result["status"] == "finished", result["error"]
+    assert result["seconds"] < 30
+    assert any("stalled" in line for line in result["console"])
+
+
+def test_low_speed_requests_are_not_exceeded(settings):
+    # B004/B005: slow approach and minimum turn speed never exceed the request.
+    text = build_program(route_from(Movement(type="forward", distance_cm=5, speed=5, slow=True),
+                                    Movement(type="pivot_right", target_heading=20, speed=2,
+                                             start_heading=0, end_heading=20)), settings).text
+    assert "floor = min(MIN_DRIVE_DPS, peak)" in text and "floor = min(MIN_TURN_DPS, peak)" in text
+    assert "limit = peak * SLOW_FACTOR if slow" in text
+    run(route_from(Movement(type="pivot_right", target_heading=20, speed=2, start_heading=0, end_heading=20)), settings)
 
 
 def test_speed_above_max_warns(settings):
@@ -134,32 +202,62 @@ def test_speed_above_max_warns(settings):
     assert any("MAX_DRIVE_PCT" in w for w in generate_route_code(r, settings).warnings)
 
 
-def test_export_keeps_pid_code_and_disables_run5(settings, pid_source):
-    before = hashlib.sha256(PID_PATH.read_bytes()).hexdigest()
-    res = build_program(pid_source, example_route(), settings)
-    text = res.text
-    assert "# [disabled by FLL Drive Recorder export] run5()" in text
-    assert "\nrun5()" not in text
-    assert "def gyroDrive(distance, speed, target):" in text       # their code, unchanged
-    assert "drive.pair(drive.PAIR_1, port.F, port.E)" in text
-    assert "KP_DRIVE = 14" in text and "DEG_PER_CM = 18.95" in text
-    assert text.rstrip().endswith("main()")
-    assert "def recorded_run():" in text
-    compile(text, "x.py", "exec")
-    assert hashlib.sha256(PID_PATH.read_bytes()).hexdigest() == before   # original untouched
-    assert res.report == ["disabled top-level call on line 362: run5()"]
+def test_settle_and_gyro_reset_options(settings):
+    settings.section("codegen").update(settle_ms=150, reset_gyro_at_start=False)
+    lines = body(generate_route_code(example_route(), settings).code)
+    assert lines[0] == "await drive(35.2, 30, 0)"
+    assert lines.count("await runloop.sleep_ms(150)") == 4
 
 
-def test_export_reports_changed_calibration(settings, pid_source):
-    settings.cal["DEG_PER_CM"] = 19.4
-    res = build_program(pid_source, example_route(), settings)
-    assert "DEG_PER_CM = 19.4    # 360 /" in res.text
-    assert any("DEG_PER_CM: 18.95 -> 19.4" in r for r in res.report)
-    # the other values are untouched
-    _src, rep = patch_constants(pid_source, settings)
-    assert len(rep) == 1
+@pytest.mark.parametrize("name", ["main", "drive", "turn", "time", "port", "int", "print"])
+def test_route_function_name_never_shadows_program_names(settings, name):
+    # B030
+    settings.section("codegen")["function_name"] = name
+    gen = generate_route_code(example_route(), settings)
+    assert gen.function_name != name and gen.function_name.startswith(name)
+    run(example_route(), settings)
 
 
-def test_export_rejects_missing_functions(settings):
-    with pytest.raises(ValueError):
-        build_program("def gyroDrive(a,b,c):\n    pass\n", example_route(), settings)
+def test_route_name_metadata_cannot_inject_code(settings):
+    # B035: names are single escaped comment lines.
+    r = example_route()
+    r.name = "x\u2028print('INJECTED')"
+    text = build_program(r, settings).text
+    assert "print('INJECTED')" not in [line.strip() for line in text.splitlines()]
+    assert "INJECTED" not in "".join(simulate_program(text, settings)["console"])
+
+
+def test_export_report_describes_settings(settings):
+    settings.data["hub"]["left_inverted"] = True
+    report = build_program(example_route(), settings).report
+    assert report[0] == "wheels: left F, right E (left inverted)"
+    assert "DEG_PER_CM 18.95" in report[2]
+
+
+def test_mismatched_attachment_port_is_rejected(settings):
+    r = route_from(Movement(type="attachment", port="A", position=90, speed=40))
+    with pytest.raises(ValueError, match="attachment ports"):
+        build_program(r, settings)
+
+
+@pytest.mark.parametrize("movement", [
+    Movement(type="forward", distance_cm=1e308, speed=30),
+    Movement(type="arc_fwd_left", distance_cm=1, right_cm=2e5, speed=30),
+    Movement(type="attachment", port="C", position=10 ** 7, speed=30),
+])
+def test_unrepresentable_commands_are_rejected(settings, movement):
+    # B006: values that cannot become exact hub commands fail before export.
+    with pytest.raises(ValueError, match="too large"):
+        build_program(route_from(movement), settings)
+
+
+@pytest.mark.parametrize("pivot", ["pivot_right", "pivot_left"])
+def test_pivot_after_drive_does_not_carry_the_robot_forward(settings, pivot):
+    # Each movement waits for the wheels to stop before the next one starts.
+    drive_only = run(route_from(Movement(type="forward", distance_cm=30, speed=25)), settings)["final"]
+    heading = 90 if pivot == "pivot_right" else -90
+    both = run(route_from(Movement(type="forward", distance_cm=30, speed=25),
+                          Movement(type="pivot_right" if heading > 0 else "pivot_left", target_heading=heading,
+                                   speed=15, start_heading=0, end_heading=heading)), settings)["final"]
+    assert math.hypot(both[0] - drive_only[0], both[1] - drive_only[1]) < 0.1
+    assert abs(both[2] - heading) < 1.5

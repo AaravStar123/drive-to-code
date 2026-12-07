@@ -1,9 +1,9 @@
 """A small fake SPIKE App 3 Python runtime for running hub programs on the laptop.
 
-It lets the SAME files that run on the hub (hub/receiver.py, your PID file,
+It lets the SAME files that run on the hub (hub/receiver.py and the
 exported programs) run against a simple physics model. Used by:
   * the simulator mode in the app (real-time clock)
-  * the route preview ("what would my PID code do?")  (virtual clock)
+  * the route preview ("what would the exported program do?")  (virtual clock)
   * the automated tests (virtual clock)
 
 It is a model, not the real robot: no wheel slip, ideal gyro, simple drive-wheel

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from app.controller import Controller
-from app.settings import DEFAULTS, Settings, calibration_mismatches, read_pid_constants
+from app.settings import DEFAULTS, Settings
 
 
 def dictionary_references(mapping):
@@ -33,11 +33,11 @@ def assert_references_preserved(settings, references):
     ({"hub": {"telemetry_ms": 500}, "driving": {"link_timeout_ms": 1020}}, "driving.link_timeout_ms"),
 ])
 def test_timer_conflicts_reject_load_and_update_atomically(settings, tmp_path, values, error):
-    settings.validated_update({"pid": {"constants": {"EXISTING_GAIN": 7}}})
+    settings.validated_update({"attachments": {"att1_name": "Existing arm"}})
     references = list(dictionary_references(settings.data))
     before = settings.to_dict()
     values = copy.deepcopy(values)
-    values.update({"pid": {"constants": {"REPLACEMENT_GAIN": 9}},
+    values.update({"attachments": {"att1_name": "Replacement arm"},
                    "calibration": {"DEG_PER_CM": 22}})
     with pytest.raises(ValueError, match=error):
         settings.validated_update(values)
@@ -92,7 +92,7 @@ async def test_coherent_timers_keep_or_restore_link_between_telemetry_samples(se
     for section, schema in DEFAULTS.items() if isinstance(schema, dict)
     for key, value in schema.items() if type(value) in (int, float)
 ] + [
-    ("calibration", "KP_DRIVE", "2_5"),
+    ("calibration", "MAX_DEG", "2_5"),
     ("calibration", "DEG_PER_CM", "20.5"),
     ("hub", "watchdog_ms", "150.0"),
     ("hub", "watchdog_ms", "1.5e2"),
@@ -125,16 +125,16 @@ def test_numeric_values_canonicalize_and_persist_as_finite_numbers(settings, tmp
     values = copy.deepcopy(DEFAULTS)
     numeric_fields = []
     for section, schema in values.items():
-        if not isinstance(schema, dict) or section == "pid":
+        if not isinstance(schema, dict):
             continue
         for key, value in schema.items():
             if type(value) in (int, float):
                 schema[key] = float(value)
                 numeric_fields.append((section, key))
     values["hub"]["watchdog_ms"] = 250.0
-    values["calibration"]["KP_DRIVE"] = 25.0
+    values["calibration"]["MAX_DEG"] = 1000.0
     values["calibration"]["DEG_PER_CM"] = 20
-    values["calibration"]["KD_DRIVE"] = 0.5
+    values["calibration"]["MAX_DRIVE_PCT"] = 35.5
     values["recording"]["distance_decimals"] = 2.0
     references = list(dictionary_references(settings.data))
     settings.validated_update(values)
@@ -148,9 +148,9 @@ def test_numeric_values_canonicalize_and_persist_as_finite_numbers(settings, tmp
         value = stored[section][key]
         assert type(value) in (int, float) and math.isfinite(value)
     assert stored["hub"]["watchdog_ms"] == 250
-    assert stored["calibration"]["KP_DRIVE"] == 25
+    assert stored["calibration"]["MAX_DEG"] == 1000
     assert stored["calibration"]["DEG_PER_CM"] == 20
-    assert stored["calibration"]["KD_DRIVE"] == 0.5
+    assert stored["calibration"]["MAX_DRIVE_PCT"] == 35.5
     assert type(stored["hub"]["watchdog_ms"]) is int
     assert type(stored["recording"]["distance_decimals"]) is int
 
@@ -166,7 +166,7 @@ def test_numeric_values_still_reject_invalid_domains(settings, value):
 
 
 def test_save_failure_restores_timers_constants_and_live_references(settings, monkeypatch):
-    settings.validated_update({"pid": {"constants": {"OLD_GAIN": 7}}})
+    settings.validated_update({"attachments": {"att1_name": "Old arm"}})
     settings.save()
     before = settings.to_dict()
     disk_before = settings.path.read_bytes()
@@ -179,7 +179,7 @@ def test_save_failure_restores_timers_constants_and_live_references(settings, mo
             controller.save_settings({"hub": {"watchdog_ms": 700, "telemetry_ms": 500},
                                       "driving": {"send_interval_ms": 200, "link_timeout_ms": 1500},
                                       "calibration": {"DEG_PER_CM": 25},
-                                      "pid": {"constants": {"NEW_GAIN": 9}}})
+                                      "attachments": {"att1_name": "New arm"}})
     assert settings.to_dict() == before
     assert_references_preserved(settings, references)
     assert settings.path.read_bytes() == disk_before
@@ -187,14 +187,67 @@ def test_save_failure_restores_timers_constants_and_live_references(settings, mo
     assert not list(settings.path.parent.glob(".config.json.*"))
 
 
-@pytest.mark.parametrize("sign", ["", "-"])
-def test_legacy_constants_skip_huge_integers_without_execution_or_losing_other_values(settings, sign):
-    source = ("raise AssertionError('source must never execute')\n"
-              f"KP_DRIVE = {sign}{'9' * 400}\n"
-              "DEG_PER_CM = 20\nKD_DRIVE = -0.5\n"
-              "BOOL = True\nINFINITE = 1e309\nCALL = float('inf')\n")
-    assert read_pid_constants(source) == {"DEG_PER_CM": 20, "KD_DRIVE": -0.5}
-    assert calibration_mismatches(settings, source) == {
-        "DEG_PER_CM": (20, settings.cal["DEG_PER_CM"]),
-        "KD_DRIVE": (-0.5, settings.cal["KD_DRIVE"]),
-    }
+@pytest.mark.parametrize("content, problem", [
+    ({"driving": None}, "driving must be an object"),           # B026
+    ({"hub": []}, "hub must be an object"),
+    ({"calibration": {"DEG_PER_CM": "5"}}, "calibration.DEG_PER_CM must be a JSON number"),
+    ({"hub": {"run_slot": 19}}, "slots must be different"),     # B021
+    ({"recording": {"distance_decimals": 1.5}}, "whole number"),  # B024
+    ({"hub": {"receiver_slot": 3.5}}, "whole number"),
+    ({"simulator": {"track_cm": 0}}, "simulator.track_cm must be between"),  # B025
+    ({"calibration": {"MAX_DRIVE_PCT": 1}}, "Minimum drive speed"),
+    ({"unknown_section": {}}, "Unknown settings"),
+    ([1, 2], "Settings must be a JSON object"),
+    (None, "Settings must be a JSON object"),
+])
+def test_startup_load_raises_one_typed_error_naming_the_file(tmp_path, content, problem):
+    from app.settings import SettingsError
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(content), encoding="utf8")
+    with pytest.raises(SettingsError) as error:
+        Settings(path)
+    assert error.value.path == path and problem in error.value.problem
+    assert isinstance(error.value, ValueError)
+
+
+def test_unreadable_or_non_utf8_settings_are_reported_not_crashed(tmp_path):
+    from app.settings import SettingsError
+
+    folder = tmp_path / "config.json"
+    folder.mkdir()
+    with pytest.raises(SettingsError):
+        Settings(folder)
+    binary = tmp_path / "binary.json"
+    binary.write_bytes(b"\xff\xfe{")
+    with pytest.raises(SettingsError):
+        Settings(binary)
+
+
+def test_whole_number_fields_canonicalize_to_int_on_load(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"hub": {"run_slot": 7.0}, "recording": {"distance_decimals": 2.0}}), encoding="utf8")
+    loaded = Settings(path)
+    assert type(loaded.section("hub")["run_slot"]) is int and loaded.section("hub")["run_slot"] == 7
+    assert type(loaded.section("recording")["distance_decimals"]) is int
+
+
+def test_shipped_config_json_is_valid():
+    from app.settings import CONFIG_PATH
+
+    if CONFIG_PATH.exists():
+        Settings(CONFIG_PATH)  # a fresh clone must start without edits
+
+
+def test_retired_pid_settings_are_ignored_on_load_and_update(settings, tmp_path):
+    # Configs and UI payloads from the removed user-PID workflow still load.
+    legacy = {"pid_file": "hub/robot_pid.py", "pid": {"source": "x = 1", "constants": {"KP": 2}},
+              "calibration": {"DEG_PER_CM": 21, "KP_DRIVE": 14, "KI_DRIVE": 0, "KD_DRIVE": 1,
+                              "KP_TURN": 12, "KP_SINGLE": 10, "MIN_TURN_DEG": 50, "TURN_TOLERANCE": 1}}
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(legacy), encoding="utf8")
+    loaded = Settings(path)
+    assert "pid" not in loaded.data and "pid_file" not in loaded.data
+    assert loaded.cal == {**DEFAULTS["calibration"], "DEG_PER_CM": 21}
+    assert settings.validated_update(legacy) == ["calibration.DEG_PER_CM: 18.95 -> 21.0"]
+    assert set(settings.cal) == {"DEG_PER_CM", "MAX_DRIVE_PCT", "MAX_DEG"}

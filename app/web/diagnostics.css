@@ -1,22 +1,23 @@
-/* CSS; diagnostics.css; desktop Chrome, Edge, Firefox, and Safari. */
-.diagnostics {border-top:1px solid var(--line,#293344);padding:14px 12px;background:#101720}
+/* CSS; diagnostics.css; desktop Chrome, Edge, Firefox, and Safari. Uses style.css theme tokens. */
+.diagnostics {border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--bg2);min-width:0}
 .diagnostics-head {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
-.diagnostics-head h2 {margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase}
-.battery-card {display:flex;align-items:center;gap:10px;margin-bottom:12px;color:#dfe8f1}
-.battery-card strong {font:700 23px ui-monospace,monospace;font-variant-numeric:tabular-nums}
-.battery-card>span:last-child {font-size:11px;color:#9baabb}
-.battery-icon {height:18px;width:34px;border:1px solid #638173;padding:2px;position:relative;display:block}
-.battery-icon::after {content:"";position:absolute;width:3px;height:8px;right:-5px;top:4px;background:#638173}
-.battery-icon i {display:block;height:100%;background:#35d07f;transition:width .25s}
-.battery-low .battery-icon i {background:#ffba49}
-.motor-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
-.motor-card {display:grid;grid-template-columns:24px 1fr;gap:4px 6px;background:#18212d;border:1px solid #2d3b4a;padding:9px;border-radius:5px;min-width:0}
-.motor-port {grid-row:span 3;color:#ffcc1a;font:700 19px ui-monospace,monospace}
-.motor-role {font-size:10px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:#a9b9c9}
-.motor-card>strong {font:600 18px ui-monospace,monospace;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.motor-card>small {font-size:9px;color:#8192a5}
-.motor-card>button {grid-column:1/-1;margin-top:4px;min-height:28px}
-.motor-card.stale>strong {color:#8692a0}
+.diagnostics-head h2 {margin:0;font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+.battery-card {display:flex;align-items:center;gap:10px;margin-bottom:10px;color:var(--text)}
+.battery-card strong {font:700 22px var(--mono);font-variant-numeric:tabular-nums}
+.battery-card>span:last-child {font-size:11px;color:var(--muted)}
+.battery-icon {height:18px;width:34px;border:1px solid var(--line-strong);border-radius:4px;padding:2px;position:relative;display:block}
+.battery-icon::after {content:"";position:absolute;width:3px;height:8px;right:-5px;top:4px;border-radius:0 2px 2px 0;background:var(--line-strong)}
+.battery-icon i {display:block;height:100%;border-radius:2px;background:var(--green);transition:width .25s}
+.battery-low .battery-icon i {background:var(--amber)}
+.motor-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.motor-card {display:grid;grid-template-columns:22px 1fr;gap:2px 6px;background:var(--panel);border:1px solid var(--line);padding:8px;border-radius:9px;min-width:0}
+.motor-port {grid-row:span 3;color:var(--yellow);font:800 18px var(--mono)}
+[data-theme="light"] .motor-port {color:#8a6500}
+.motor-role {font-size:10px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--muted);font-weight:600}
+.motor-card>strong {font:700 16px var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.motor-card>small {font-size:9px;color:var(--muted)}
+.motor-card>button {grid-column:1/-1;margin-top:4px;min-height:26px}
+.motor-card.stale>strong {color:var(--muted)}
 .motor-card.unassigned {opacity:.55;border-style:dashed}
-.diagnostics>p {margin-bottom:0;font-size:10px}
+.diagnostics>p {margin:8px 0 0;font-size:10px}
 @media (max-width:1100px) {.motor-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}

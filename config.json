@@ -2,16 +2,8 @@
   "calibration": {
     "DEG_PER_CM": 18.95,
     "MAX_DRIVE_PCT": 40,
-    "MAX_DEG": 1100,
-    "KP_DRIVE": 14,
-    "KI_DRIVE": 0,
-    "KD_DRIVE": 1,
-    "KP_TURN": 12,
-    "KP_SINGLE": 10,
-    "MIN_TURN_DEG": 50,
-    "TURN_TOLERANCE": 1
+    "MAX_DEG": 1100
   },
-  "pid_file": "hub/robot_pid.py",
   "hub": {
     "left_port": "F",
     "right_port": "E",

@@ -230,10 +230,10 @@ node audit/repro_web.cjs
 .venv/bin/python -B audit/repro_server_baseline.py
 ```
 
-Audit-only smoke command:
+End-to-end smoke check (promoted from the audit into the regular suite):
 
 ```sh
-.venv/bin/python audit/smoke_end_to_end.py
+.venv/bin/python -m pytest -q tests/test_end_to_end_smoke.py
 ```
 
 Baseline command:

@@ -55,6 +55,14 @@ class Sample:
     hub_seq: int | None = None
     hub_ms: int | None = None
     pose_valid: bool = True
+    # Wheel speeds the receiver had applied when it took this sample
+    # (Telemetry.left_dps/right_dps). None when the source does not report it.
+    cmd: tuple | None = None
+
+
+# How long a drive transition waits for the hub's measured boundary report
+# before falling back to the (explicitly uncertain) host-time boundary.
+BOUNDARY_WAIT_S = 0.3
 
 
 class Odometry:
@@ -85,6 +93,7 @@ class Odometry:
         self.position_valid = True
         self._last: Telemetry | None = None
         self._last_yaw: float | None = None
+        self._last_turns: int | None = None
         self._ref = 0.0
         self.direction = 0  # +1 forward, -1 reverse, 0 pivot/none (from command)
         self.set_wheel_signs(left_sign, right_sign)
@@ -99,6 +108,7 @@ class Odometry:
         """Discard encoder/yaw baselines after reconnecting or resetting counters."""
         self._last = None
         self._last_yaw = None
+        self._last_turns = None
         self._stationary = [0, 0]
 
     def reset_position(self, x: float, y: float):
@@ -111,11 +121,17 @@ class Odometry:
     def update(self, t: Telemetry) -> None:
         yaw = t.yaw
         previous_heading = self.heading
+        turns = getattr(t, "yaw_turns", None)
         if self._last_yaw is None:
             self.heading = self._ref + yaw
+        elif turns is not None and self._last_turns is not None:
+            # Protocol 3: the hub counted every +/-180 wrap at 10 ms, so the
+            # change is exact even for >180 degrees between sparse reports (B080).
+            self.heading += (yaw - self._last_yaw) - 360.0 * (turns - self._last_turns)
         else:
             self.heading += wrap_delta(yaw, self._last_yaw)
         self._last_yaw = yaw
+        self._last_turns = turns
         if self._last is not None:
             deltas = [t.pos_left - self._last.pos_left, t.pos_right - self._last.pos_right]
             commands = (t.left_dps, t.right_dps)
@@ -153,6 +169,7 @@ class Odometry:
         """Call right after the gyro was reset to 0: from now on
         route heading = heading + getYaw() (unwrapped)."""
         self._last_yaw = None
+        self._last_turns = None
         self._ref = heading
         self.heading = heading
 
@@ -167,6 +184,21 @@ class _Open:
     order: int = 0
     signature: object = None
     uncertain_boundary: bool = False
+
+
+@dataclass
+class _PendingTransition:
+    """A drive change whose exact boundary is the first sample showing the hub
+    applied it (protocol 3 sends one immediately when motion changes)."""
+    previous: _Open
+    kind: str
+    speed: float
+    signature: object
+    order: int
+    command_time: float
+    legacy: Sample
+    base_cmd: tuple
+    samples: list = field(default_factory=list)
 
 
 @dataclass
@@ -196,6 +228,7 @@ class Recorder:
         self._next_commit = 0
         self._completed: dict[int, Movement | None] = {}
         self._warned_boundary = False
+        self._pending: _PendingTransition | None = None
 
     # ---- control ---------------------------------------------------------
     def start(self, first: Sample):
@@ -207,11 +240,16 @@ class Recorder:
         self._completed.clear()
         self._sequence = self._next_commit = 0
         self._warned_boundary = False
+        self._pending = None
         self._last_sample = first
 
     def stop(self, now: float | None = None, *, boundary: Sample | None = None):
         if not self.active:
             return
+        if self._pending is not None:
+            if boundary is not None:
+                self.on_sample(boundary)   # may itself be the measured boundary
+            self._resolve_pending(None)
         uncertain = self._boundary(now, boundary)
         if uncertain:
             if self._open is not None:
@@ -229,6 +267,35 @@ class Recorder:
         self._sequence += 1
         return order
 
+    def _resolve_pending(self, measured: Sample | None):
+        """Split a deferred drive transition at the measured boundary sample, or
+        (no report arrived) at the host-time boundary, flagged as uncertain."""
+        p, self._pending = self._pending, None
+        if p is None:
+            return
+        previous = p.previous
+        if measured is not None:
+            k = next(i for i, s in enumerate(p.samples) if s is measured)
+            previous.samples.extend(p.samples[:k + 1])
+            self._open = previous
+            self._finish(measured)
+            start, rest, uncertain = measured, p.samples[k + 1:], False
+        else:
+            previous.uncertain_boundary = True
+            self._warn_boundary()
+            self._open = previous
+            self._finish(p.legacy)
+            start, rest, uncertain = p.legacy, list(p.samples), True
+        self._open = _Open(p.kind, p.speed, start, [start], order=p.order, signature=p.signature,
+                           uncertain_boundary=uncertain)
+        for s in rest:
+            self._open_sample(s)
+
+    def _warn_boundary(self):
+        if not self._warned_boundary:
+            self.events.append("Command boundary lacks a telemetry snapshot; motion between reports may be misassigned")
+            self._warned_boundary = True
+
     def _boundary(self, command_time: float | None, boundary: Sample | None) -> bool:
         """Accept a measured transition snapshot; never invent encoder motion.
 
@@ -244,9 +311,7 @@ class Recorder:
         uncertain = (command_time is not None and self._last_sample is not None and
                      command_time - self._last_sample.t > 0.001)
         if uncertain:
-            if not self._warned_boundary:
-                self.events.append("Command boundary lacks a telemetry snapshot; motion between reports may be misassigned")
-                self._warned_boundary = True
+            self._warn_boundary()
         return uncertain
 
     def _complete(self, order: int, movement: Movement | None):
@@ -276,7 +341,12 @@ class Recorder:
         if (boundary is None and cur is not None and moving and cur.released_at is None and
                 signed_command is not None and cur.signed_command == signed_command and cur.speed == speed):
             return
-        uncertain = self._boundary(now, boundary)
+        last = self._last_sample
+        if boundary is None and last.cmd is not None and (
+                (moving and cur is None) or (not moving and cur is not None and cur.released_at is None)):
+            uncertain = False   # same reasoning as drive starts/releases (measured source)
+        else:
+            uncertain = self._boundary(now, boundary)
         cur = self._att.get(index)
         if cur is not None and uncertain:
             cur.uncertain_boundary = True
@@ -338,11 +408,34 @@ class Recorder:
             return
         if kind not in STRAIGHT + PIVOTS + ARCS + ("idle",):
             raise ValueError(f"unknown drive command {kind!r}")
+        if self._pending is not None:
+            p = self._pending
+            if boundary is None and kind == p.kind and speed == p.speed and signature == p.signature:
+                return
+            self._resolve_pending(None)
         cur = self._open
+        if (boundary is None and cur is not None and kind != "idle" and self._last_sample is not None and
+                self._last_sample.cmd is not None and command_time_is_late(now, self._last_sample) and
+                not (cur.released_at is None and kind == cur.kind and speed == cur.speed and
+                     signature == cur.signature)):
+            # Wait for the hub's measured report of the change instead of
+            # cutting at a sample that may be up to one telemetry period old.
+            self._open = None
+            self._pending = _PendingTransition(cur, kind, speed, signature, self._new_order(), now,
+                                               self._last_sample, self._last_sample.cmd)
+            return
         if (boundary is None and cur is not None and cur.released_at is None and kind == cur.kind and
                 speed == cur.speed and signature == cur.signature):
             return
-        uncertain = self._boundary(now, boundary)
+        last = self._last_sample
+        if boundary is None and last is not None and last.cmd is not None and (
+                (cur is None and kind != "idle" and not any(last.cmd)) or (cur is not None and kind == "idle")):
+            # Measured-source exemptions: starting from a hub-reported standstill
+            # cannot misassign motion, and a released segment keeps collecting
+            # until the robot has settled.
+            uncertain = False
+        else:
+            uncertain = self._boundary(now, boundary)
         cur = self._open
         if cur is not None and uncertain:
             cur.uncertain_boundary = True
@@ -366,8 +459,20 @@ class Recorder:
         self._last_sample = s
         if self.active and self._att:
             self._att_sample(s)
+        p = self._pending
+        if self.active and p is not None:
+            p.samples.append(s)
+            if _shows_applied(p, s):
+                self._resolve_pending(s)
+            elif s.t - p.command_time > BOUNDARY_WAIT_S:
+                self._resolve_pending(None)
+            return
+        if self.active:
+            self._open_sample(s)
+
+    def _open_sample(self, s: Sample):
         cur = self._open
-        if not self.active or cur is None:
+        if cur is None:
             return
         cur.samples.append(s)
         if cur.released_at is not None:
@@ -493,6 +598,22 @@ def _merge(a: Movement, b: Movement, settings) -> Movement:
         notes="; ".join(n for n in (a.notes, b.notes, "merged from 2 key presses") if n),
         start_xy=a.start_xy, end_xy=b.end_xy, id=a.id,
         pose_valid=a.pose_valid and b.pose_valid)
+
+
+def _shows_applied(p: _PendingTransition, s: Sample) -> bool:
+    """True for the first report taken after the hub applied the new wheel speeds.
+    The signature is the exact (left, right) sent; anything else falls back to
+    'speeds changed', and a capped/unchanged command times out to the legacy cut."""
+    if s.cmd is None:
+        return False
+    sig = p.signature
+    if isinstance(sig, tuple) and len(sig) == 2:
+        return tuple(s.cmd) == tuple(sig)
+    return tuple(s.cmd) != tuple(p.base_cmd)
+
+
+def command_time_is_late(command_time: float | None, last: Sample) -> bool:
+    return command_time is not None and command_time - last.t > 0.001
 
 
 def now() -> float:

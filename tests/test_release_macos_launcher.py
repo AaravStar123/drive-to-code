@@ -314,6 +314,22 @@ def test_launchservices_argv_environment_and_normal_cleanup(mac, monkeypatch):
     control.send.assert_not_called()
 
 
+
+@pytest.mark.parametrize("result", [0, 2])
+def test_failed_host_shows_its_startup_log_in_terminal(mac, monkeypatch, capsys, result):
+    _run, child, _control = wrapper(mac, monkeypatch)
+    child.wait.side_effect = [result]
+    (mac.ROOT / ".venv/drive-recorder.log").write_text(
+        "old line\n" * 40 + " FLL Drive Recorder could not start: the settings file is invalid.\n", encoding="utf8")
+    (mac.ROOT / ".venv/drive-recorder.err.log").write_text("", encoding="utf8")
+    assert mac.launch([]) == result
+    shown = capsys.readouterr().out
+    if result:
+        assert "settings file is invalid" in shown and "drive-recorder.log" in shown
+        assert shown.count("old line") == 24 and "drive-recorder.err.log ---" not in shown
+    else:
+        assert "settings file is invalid" not in shown
+
 def fake_main(mac, monkeypatch):
     import sys
 

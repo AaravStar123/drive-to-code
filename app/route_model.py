@@ -482,9 +482,12 @@ class Route:
     def convert_arc(self, index: int, min_turn_deg: float = 1.0):
         """Replace an arc by turn -> straight drive -> turn (same end pose, straighter path).
 
-        Uses the recorded start/end position (gyro + encoder odometry). The
-        robot reaches the same end position and heading as the arc, but drives
-        along the straight chord instead of the curve. Check for obstacles.
+        A recorded arc whose measured pose is still valid uses its measured
+        start/end position (gyro + encoder odometry). Inserted, edited, moved
+        or recalibrated arcs use their planned geometry instead: the start
+        heading planned by the preceding movements, the arc's (edited) target
+        heading and its wheel distances. The robot reaches the same end
+        position and heading but drives the straight chord. Check for obstacles.
         """
         self._check(index)
         min_turn_deg = _number(min_turn_deg, "min_turn_deg")
@@ -493,44 +496,71 @@ class Route:
         arc = self.movements[index]
         if arc.type not in ARCS:
             raise ValueError("only arc movements can be converted")
-        if not all(m.pose_valid for m in self.movements[:index + 1]):
-            raise ValueError("arc has no valid measured geometry; record it again before converting")
-        dx = arc.end_xy[0] - arc.start_xy[0]
-        dy = arc.end_xy[1] - arc.start_xy[1]
+        reverse = is_reverse(arc.type)
+        measured = all(m.pose_valid for m in self.movements[:index + 1])
+        if measured:
+            start_heading = arc.start_heading
+            dx = arc.end_xy[0] - arc.start_xy[0]
+            dy = arc.end_xy[1] - arc.start_xy[1]
+        else:
+            dx, dy, start_heading = self._planned_arc_chord(index)
+        start_xy = list(arc.start_xy)
+        end_xy = list(arc.end_xy) if measured else [start_xy[0] + dx, start_xy[1] + dy]
         length = math.hypot(dx, dy)
         if length < 0.05:
-            raise ValueError("arc has no nonzero measured chord to convert")
-        reverse = is_reverse(arc.type)
+            raise ValueError("arc has no nonzero chord to convert")
         # heading 0 = robot's +y, clockwise positive (matches getYaw)
         chord = math.degrees(math.atan2(dx, dy))
         face = chord + 180 if reverse else chord
-        face_cont = arc.start_heading + wrap_delta(face, arc.start_heading)
+        face_cont = start_heading + wrap_delta(face, start_heading)
         new = []
         tag = f"from arc #{index + 1}"
 
-        def turn(from_h, to_h, note):
+        def turn(from_h, to_h, note, xy):
             return Movement(type="pivot_right" if to_h > from_h else "pivot_left",
                             target_heading=round(to_h), speed=arc.speed,
                             start_heading=from_h, end_heading=to_h,
-                            start_xy=list(arc.start_xy), end_xy=list(arc.start_xy),
+                            start_xy=list(xy), end_xy=list(xy),
                             notes=f"{note} ({tag})", source="converted")
 
-        if abs(face_cont - arc.start_heading) >= min_turn_deg:
-            new.append(turn(arc.start_heading, face_cont, "turn to face chord"))
+        if abs(wrap_delta(face_cont, start_heading)) >= min_turn_deg:
+            new.append(turn(start_heading, face_cont, "turn to face chord", start_xy))
         new.append(Movement(type="reverse" if reverse else "forward", distance_cm=round(length, 1),
                             target_heading=round(face_cont), speed=arc.speed,
                             start_heading=face_cont, end_heading=face_cont,
-                            start_xy=list(arc.start_xy), end_xy=list(arc.end_xy),
+                            start_xy=start_xy, end_xy=end_xy,
                             notes=f"straight chord ({tag})", source="converted"))
-        if abs(arc.planned_end_heading - face_cont) >= min_turn_deg:
-            t = turn(face_cont, arc.planned_end_heading, "turn to arc end heading")
-            t.start_xy = list(arc.end_xy)
-            t.end_xy = list(arc.end_xy)
-            new.append(t)
+        end_heading = face_cont + wrap_delta(arc.planned_end_heading, face_cont)
+        if abs(end_heading - face_cont) >= min_turn_deg:
+            new.append(turn(face_cont, end_heading, "turn to arc end heading", end_xy))
+        if not measured:
+            for m in new:
+                m.pose_valid = False
         self._check_candidate(movements=[*self.movements[:index], *new, *self.movements[index + 1:]])
         self._push()
         self.movements[index:index + 1] = new
         return len(new)
+
+    def _planned_arc_chord(self, index: int) -> tuple[float, float, float]:
+        """Chord (dx, dy) and start heading of an arc as the export would drive it.
+
+        Generated arcs are gyro-steered from the planned start heading to the
+        target heading while the wheels cover their distances, so the centre
+        path is a circular arc of length (left + right) / 2 sweeping that angle.
+        The recorded continuous sweep is kept when it still ends at the target.
+        """
+        arc = self.movements[index]
+        start = self.heading_before(index)
+        recorded = arc.end_heading - arc.start_heading
+        if arc.end_heading != arc.start_heading and abs(normalize180(start + recorded - arc.target_heading)) < 0.5:
+            sweep = recorded
+        else:
+            sweep = normalize180(arc.target_heading - start)
+        path = (arc.distance_cm + arc.right_cm) / 2
+        half = math.radians(sweep) / 2
+        length = path if abs(half) < 1e-9 else path * math.sin(half) / half
+        direction = math.radians(start + sweep / 2 + (180 if is_reverse(arc.type) else 0))
+        return length * math.sin(direction), length * math.cos(direction), start
 
     # ---- summary / storage ----------------------------------------------------
     def validate(self):

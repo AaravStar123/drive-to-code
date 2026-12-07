@@ -25,7 +25,7 @@ from .code_generator import build_program, generate_route_code
 from .recorder import Odometry, Recorder, Sample, telemetry_is_newer
 from .robot_connection import BleTransport, HubError, RealRobot, SerialTransport
 from .route_model import ARCS, PIVOTS, STRAIGHT, Movement, Route
-from .settings import ROOT, Settings, calibration_mismatches, read_pid_constants
+from .settings import ROOT, Settings
 from .simulator import SimulatedRobot
 
 log = logging.getLogger("controller")
@@ -622,7 +622,8 @@ class Controller:
         self._telemetry_serial += 1
         self.odo.update(t)
         s = Sample(self._telemetry_received_at, t.pos_left, t.pos_right, self.odo.heading,
-                   self.odo.x, self.odo.y, (t.att1, t.att2), t.seq, t.hub_ms, self.odo.position_valid)
+                   self.odo.x, self.odo.y, (t.att1, t.att2), t.seq, t.hub_ms, self.odo.position_valid,
+                   cmd=(t.left_dps, t.right_dps))
         self._last_sample = s
         rev = self.route.rev
         if self.recording:
@@ -887,22 +888,16 @@ class Controller:
         self.publish_route()
 
     # --------------------------------------------------------------- code
-    def pid_source(self) -> str:
-        from .pid_profile import effective_pid_source
-        return effective_pid_source(self.settings)
-
     def generated(self) -> dict:
         gen = generate_route_code(self.route, self.settings)
         return {"code": gen.code, "warnings": gen.warnings, "unsupported": gen.unsupported}
 
     def export_program(self) -> dict:
-        res = build_program(self.pid_source(), self.route, self.settings)
+        res = build_program(self.route, self.settings)
         out_dir = ROOT / "exports"
         out_dir.mkdir(exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_-]+", "_", self.route.name).strip("_") or "route"
         path = out_dir / f"{safe}_{dt.datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:10]}.py"
-        if path.resolve() == self.settings.pid_path.resolve():
-            raise ValueError("refusing to overwrite your PID file")
         with path.open("x", encoding="utf8") as output:
             output.write(res.text)
         self.event(f"Exported {path.name} (not run). Saved in the exports folder.")
@@ -911,7 +906,7 @@ class Controller:
 
     async def preview_run(self) -> dict:
         """Run the exported program in the physics simulator (virtual time)."""
-        text = build_program(self.pid_source(), self.route, self.settings).text
+        text = build_program(self.route, self.settings).text
         f = self.settings.section("field")
         start = (f["start_x_cm"], f["start_y_cm"], 0.0)
         from .preview_worker import simulate_program_isolated
@@ -937,7 +932,7 @@ class Controller:
         robot = self.robot
         self._invalidate_motion()
         generation = self._run_generation
-        text = build_program(self.pid_source(), self.route, self.settings).text
+        text = build_program(self.route, self.settings).text
         slot = int(self.settings.section("hub")["run_slot"])
         self.busy = f"running route from slot {slot}"
         self.keys.clear()
@@ -995,20 +990,7 @@ class Controller:
 
     # ------------------------------------------------------------- settings
     def settings_view(self) -> dict:
-        d = self.settings.to_dict()
-        try:
-            src = self.pid_source()
-            from .pid_profile import analyze_source
-            analysis = analyze_source(src)
-            d["_pid_analysis"] = analysis.to_dict() if hasattr(analysis, "to_dict") else analysis
-            d["_pid_values"] = {k: v for k, v in read_pid_constants(src).items()}
-            d["_mismatch"] = {k: list(v) for k, v in calibration_mismatches(self.settings, src).items()}
-            d["_pid_ok"] = True
-        except Exception as e:
-            d["_pid_ok"] = False
-            d["_pid_error"] = str(e)
-        d["_pid_path"] = str(self.settings.pid_path)
-        return d
+        return self.settings.to_dict()
 
     def save_settings(self, values: dict) -> list:
         if not isinstance(values, dict):
@@ -1016,19 +998,13 @@ class Controller:
         if self.robot is not None or self.recording or self.status != "disconnected":
             protected = {"hub": {"left_port", "right_port", "left_inverted", "right_inverted", "receiver_slot", "run_slot"},
                          "attachments": {"att1_port", "att2_port", "att1_inverted", "att2_inverted"},
-                         "simulator": {"left_encoder_sign", "right_encoder_sign"},
-                         "calibration": {"KP_DRIVE", "KI_DRIVE", "KD_DRIVE", "KP_TURN", "KP_SINGLE",
-                                         "MIN_TURN_DEG", "TURN_TOLERANCE"}}
+                         "simulator": {"left_encoder_sign", "right_encoder_sign"}}
             for section, proposed in values.items():
                 current = self.settings.data.get(section)
-                changed = (any(value != current.get(key) for key, value in proposed.items())
-                           if isinstance(proposed, dict) and isinstance(current, dict) else proposed != current)
-                if section.startswith("pid") and changed:
-                    raise ValueError("Disconnect before changing motor assignments or PID")
                 if section in protected and isinstance(proposed, dict):
                     if any(key in protected[section] and value != current.get(key)
                            for key, value in proposed.items()):
-                        raise ValueError("Disconnect before changing motor assignments or PID")
+                        raise ValueError("Disconnect before changing motor assignments")
         previous = self.settings.to_dict()
         changes = self.settings.validated_update(values)
         new_dpc = self.settings.cal["DEG_PER_CM"]
@@ -1105,11 +1081,6 @@ class Controller:
                 self.status = "link_lost"
                 self.stop_now(f"Safety settings update failed: {error}")
                 self.publish_status()
-
-    def load_calibration_from_pid(self) -> list:
-        vals = read_pid_constants(self.pid_source())
-        from .settings import CALIBRATION_KEYS
-        return self.save_settings({"calibration": {k: vals[k] for k in CALIBRATION_KEYS if k in vals}})
 
     # ------------------------------------------------------------- publish
     def status_dict(self) -> dict:

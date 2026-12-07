@@ -1,0 +1,14 @@
+# Lint for real bugs, not style: pyflakes (undefined names, unused imports),
+# syntax errors, pylint errors and flake8-bugbear. Run: ruff check .
+target-version = "py311"
+line-length = 120
+extend-exclude = [
+    "hub",    # MicroPython for the SPIKE hub (receiver.py runs there, not on the laptop)
+    "audit",  # historical reproductions, replayed against the original commit
+]
+
+[lint]
+select = ["E9", "F", "PLE", "B"]
+ignore = [
+    "B905",  # zip(strict=) is a style choice here; lengths are checked where it matters
+]

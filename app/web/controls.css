@@ -10,8 +10,8 @@
 .controls-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 16px 24px 8px; }
 .controls-search { flex: 1; min-width: 190px; }
 .controls-feedback { position: sticky; top: 0; z-index: 3; padding-block: 1px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.controls-status { margin: 4px 24px 12px; min-height: 36px; border-left: 3px solid var(--yellow); padding: 9px 12px; background: #242215; color: #f6dda1; line-height: 1.45; font-size: 12px; }
-.controls-status.error { border-color: var(--red); background: #33191c; color: #ffb4b4; }
+.controls-status { margin: 4px 24px 12px; min-height: 36px; border-left: 3px solid var(--yellow); padding: 9px 12px; background: var(--yellow-soft); color: var(--text); line-height: 1.45; font-size: 12px; }
+.controls-status.error { border-color: var(--red); background: var(--red-soft); color: var(--red-text); }
 .capture-cancel { margin: 0 24px 12px; }
 .capture-cancel[hidden] { display: none; }
 .controls-list { padding: 0 24px 16px; }
@@ -21,12 +21,12 @@
 .controls-action-name strong { font-size: 13px; font-weight: 600; }
 .controls-action-name small { color: var(--muted); font: 9px var(--mono); letter-spacing: .07em; }
 .controls-aliases { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.binding-chip { display: inline-flex; border: 1px solid #485267; border-radius: 6px; overflow: hidden; box-shadow: 0 2px 0 #080a0e; }
+.binding-chip { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 6px; overflow: hidden; box-shadow: 0 2px 0 var(--line); }
 .binding-capture, .binding-remove { color: var(--text); background: var(--bg2); border: 0; padding: 7px 9px; min-height: 32px; cursor: pointer; font: 11px var(--mono); }
 .binding-remove { color: var(--muted); border-left: 1px solid var(--line); padding-inline: 8px; }
-.binding-add { background: transparent; border: 1px dashed #485267; border-radius: 6px; color: var(--muted); }
-.binding-capture:hover { color: var(--yellow); background: #262719; }
-.binding-remove:hover { color: #ff9696; background: #371c21; }
+.binding-add { background: transparent; border: 1px dashed var(--line-strong); border-radius: 6px; color: var(--muted); }
+.binding-capture:hover { color: var(--yellow); background: var(--yellow-soft); }
+.binding-remove:hover { color: var(--red-text); background: var(--red-soft); }
 .binding-capture.active { color: var(--yellow-ink); background: var(--yellow); }
 .controls-dialog :focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
 .controls-foot { margin: 0; padding: 16px 24px; background: var(--bg2); border-top: 1px solid var(--line); font-size: 12px; line-height: 1.6; color: var(--muted); }
@@ -35,7 +35,7 @@
 .drive .help td:first-child { white-space: normal; min-width: 90px; overflow-wrap: anywhere; }
 .drive .help td { vertical-align: top; }
 .disabled #padStop { opacity: 1; cursor: pointer; }
-#padStop { font-family: var(--mono); color: #ffb4b4; font-weight: 800; font-size: 12px; }
+#padStop { font-family: var(--mono); color: var(--red-text); font-weight: 800; font-size: 12px; }
 .persistent-stop { position: fixed; bottom: 14px; right: 18px; z-index: 100; background: #b3121b; border: 2px solid #ff9696; color: white; box-shadow: 0 3px 14px #0008; font-weight: 900; letter-spacing: .07em; }
 .editor-draft { color: var(--yellow); font: 10px var(--mono); margin-left: 8px; }
 @media (max-width: 660px) {

@@ -1,48 +1,70 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <title>FLL Drive Recorder</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/setup.css">
 <link rel="stylesheet" href="/static/controls.css">
 <link rel="stylesheet" href="/static/diagnostics.css">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23ffcc1a'/><rect x='4' y='3' width='8' height='10' rx='1' fill='%23141821'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='%23ffcc1a'/><circle cx='5.5' cy='8' r='1.6' fill='%23141821'/><circle cx='10.5' cy='8' r='1.6' fill='%23141821'/></svg>">
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
-    <div class="brand-mark"><span></span><span></span></div>
-    <div>
-      <div class="brand-name">FLL Drive Recorder</div>
-      <div class="brand-sub">drive · record · generate PID code</div>
+    <div class="brand-mark" aria-hidden="true"><span></span><span></span></div>
+    <div class="brand-text">
+      <div class="brand-name">Drive Recorder</div>
+      <div class="brand-sub">FLL · LEGO SPIKE Prime</div>
     </div>
   </div>
+
+  <nav class="flow" id="flowSteps" aria-label="Workflow">
+    <button type="button" class="flow-step" data-step="connect"><span class="flow-num">1</span><span class="flow-copy"><b>Connect</b><small class="flow-hint">Simulator or robot</small></span></button>
+    <button type="button" class="flow-step" data-step="record"><span class="flow-num">2</span><span class="flow-copy"><b>Drive &amp; record</b><small class="flow-hint">Press R, then drive</small></span></button>
+    <button type="button" class="flow-step" data-step="edit"><span class="flow-num">3</span><span class="flow-copy"><b>Edit route</b><small class="flow-hint">Tidy each move</small></span></button>
+    <button type="button" class="flow-step" data-step="export"><span class="flow-num">4</span><span class="flow-copy"><b>Export code</b><small class="flow-hint">Preview, then export</small></span></button>
+  </nav>
+
   <div class="conn">
-    <div id="modeBadge" class="badge badge-off">NOT CONNECTED</div>
-    <div class="conn-detail">
-      <span id="connDot" class="dot"></span>
-      <span id="connText">Disconnected</span>
-      <span id="hubName" class="muted"></span>
-      <span id="battery" class="muted"></span>
+    <div class="conn-chip">
+      <div id="modeBadge" class="badge badge-off">NOT CONNECTED</div>
+      <div class="conn-detail">
+        <span id="connDot" class="dot"></span>
+        <span id="connText">Disconnected</span>
+        <span id="hubName" class="muted"></span>
+        <span id="battery" class="muted"></span>
+      </div>
     </div>
     <button id="btnConnect" class="btn btn-primary">Connect</button>
     <button id="btnDisconnect" class="btn hidden">Disconnect</button>
-    <button id="btnSetup" class="btn" title="PID code, motors, calibration, and startup positions">Robot setup</button>
-    <button id="btnControls" class="btn" title="Rebind controls and switch control profiles">Controls</button>
-    <button id="btnLogs" class="btn" aria-haspopup="dialog" aria-controls="dlgLogs">Log</button>
-    <button id="btnSettings" class="btn btn-icon" title="Calibration &amp; settings" aria-label="Calibration and settings">⚙</button>
-    <button id="btnQuit" class="btn btn-icon" title="Quit app (stops robot)" aria-label="Quit app (stops robot)">⏻</button>
+    <div class="toolbar" role="toolbar" aria-label="App tools">
+      <button id="btnSetup" class="btn btn-ghost" title="Which hub port each motor is plugged into">Robot setup</button>
+      <button id="btnControls" class="btn btn-ghost" title="Rebind controls and switch control profiles">Keys</button>
+      <button id="btnLogs" class="btn btn-ghost" aria-haspopup="dialog" aria-controls="dlgLogs">Log</button>
+      <button id="btnSettings" class="btn btn-ghost btn-icon" title="Settings" aria-label="Settings">⚙</button>
+      <button id="btnTheme" class="btn btn-ghost btn-icon" type="button" title="Switch light / dark theme" aria-label="Switch light or dark theme">◐</button>
+      <button id="btnQuit" class="btn btn-ghost btn-icon" title="Quit app (stops robot)" aria-label="Quit app (stops robot)">⏻</button>
+    </div>
   </div>
 </header>
 
 <div id="banner" class="banner banner-warn">Not connected. Driving controls are disabled until you connect to the simulator or your robot.</div>
 
 <main class="layout">
-  <!-- LEFT: driving -->
-  <section class="panel drive">
-    <h2>Drive</h2>
+  <!-- DRIVE: everything needed while the robot moves -->
+  <section class="panel drive" aria-label="Drive controls">
+    <div class="panel-head">
+      <h2>Drive</h2>
+      <div class="cmd-readout" aria-live="polite"><span class="muted">now</span> <span id="cmdText">idle</span>
+        <span id="precisionTag" class="tag hidden">PRECISION</span></div>
+    </div>
+
+    <button id="btnRecord" class="btn btn-record btn-wide"><span class="rec-dot"></span><span id="recText">Start recording</span><kbd>R</kbd></button>
+
     <div class="pad" id="pad">
       <div class="key diag" data-keys="w a" title="Forward-left arc (W+A)"><b>↖</b></div>
       <div class="key" data-keys="w"><b>W</b><small>forward</small></div>
@@ -54,22 +76,22 @@
       <div class="key" data-keys="s"><b>S</b><small>reverse</small></div>
       <div class="key diag" data-keys="s d" title="Reverse-right arc (S+D)"><b>↘</b></div>
     </div>
-    <div class="cmd-readout"><span class="muted">command</span> <span id="cmdText">idle</span>
-      <span id="precisionTag" class="tag hidden">PRECISION</span></div>
-
-    <label class="speed">
-      <span>Speed <b id="speedVal">25</b>% <span class="muted small">· keys 1-4</span></span>
-      <input id="speed" type="range" min="5" max="40" step="1" value="25">
-      <span class="muted small">max <span id="speedMax">40</span>% · hold <kbd>Shift</kbd> for precision</span>
-    </label>
-    <label class="speed">
-      <span>Arc <b id="arcVal">wide</b> <span class="muted small">· W+A / W+D</span></span>
-      <input id="arcRatio" type="range" min="0" max="0.8" step="0.05" value="0.4">
-      <span class="row small muted" style="justify-content:space-between"><span>tight</span><span>wide</span></span>
-    </label>
 
     <button id="btnEstop" class="estop">STOP<small>Space · emergency</small></button>
     <button id="btnClearEstop" class="btn btn-wide hidden">Clear E-stop (Enter)</button>
+
+    <div class="sliders">
+      <label class="speed">
+        <span class="slider-head"><span>Speed <b id="speedVal">25</b>%</span> <span class="muted small">· keys 1-4</span></span>
+        <input id="speed" type="range" min="5" max="40" step="1" value="25">
+        <span class="muted small">max <span id="speedMax">40</span>% · hold <kbd>Shift</kbd> for precision</span>
+      </label>
+      <label class="speed">
+        <span class="slider-head"><span>Arc <b id="arcVal">wide</b></span> <span class="muted small">· W+A / W+D</span></span>
+        <input id="arcRatio" type="range" min="0" max="0.8" step="0.05" value="0.4">
+        <span class="row small muted" style="justify-content:space-between"><span>tight</span><span>wide</span></span>
+      </label>
+    </div>
 
     <div class="attach">
       <h2>Attachments</h2>
@@ -90,126 +112,142 @@
       <button id="btnZeroAtt" class="btn btn-small" title="Call the current attachment positions 0">Set attachment positions to 0</button>
     </div>
 
-    <button id="btnRecord" class="btn btn-record btn-wide"><span class="rec-dot"></span><span id="recText">Start recording</span><kbd>R</kbd></button>
     <div class="row">
       <button id="btnUndo" class="btn grow" title="Undo last change (Backspace)">↶ Undo <kbd>⌫</kbd></button>
       <button id="btnRedo" class="btn grow" title="Redo">↷ Redo</button>
     </div>
     <details class="help">
-      <summary>Keys</summary>
-      <table>
-        <tr><td><kbd>W A S D</kbd> or arrows</td><td>drive while held</td></tr>
-        <tr><td><kbd>W</kbd>+<kbd>A</kbd> …</td><td>arc: steer while driving (release A to go straight)</td></tr>
-        <tr><td><kbd>Shift</kbd></td><td>precision: slow while held</td></tr>
-        <tr><td><kbd>1</kbd>-<kbd>4</kbd></td><td>speed 10 / 20 / 30 / 40 %</td></tr>
-        <tr><td><kbd>Q</kbd> <kbd>E</kbd></td><td>attachment 1 − / +</td></tr>
-        <tr><td><kbd>Z</kbd> <kbd>X</kbd></td><td>attachment 2 − / +</td></tr>
-        <tr><td><kbd>Space</kbd></td><td>emergency stop (latched)</td></tr>
-        <tr><td><kbd>Esc</kbd></td><td>stop now</td></tr>
-        <tr><td><kbd>Enter</kbd></td><td>clear emergency stop</td></tr>
-        <tr><td><kbd>R</kbd></td><td>start / stop recording</td></tr>
-        <tr><td><kbd>⌫</kbd></td><td>undo last movement</td></tr>
-      </table>
+      <summary>All keyboard shortcuts</summary>
+      <table></table>
       <p class="small muted">Releasing all keys, switching windows or losing the connection stops the robot.</p>
     </details>
   </section>
 
-  <!-- CENTER: field + telemetry -->
-  <section class="panel field">
+  <!-- STAGE: the field and live telemetry -->
+  <section class="panel field" aria-label="Field and live telemetry">
     <div class="field-head">
       <h2>Field <span id="fieldMode" class="muted small"></span></h2>
-      <div class="row small">
-        <label><input type="checkbox" id="showTrail" checked> trail</label>
-        <label><input type="checkbox" id="showRoute" checked> route</label>
-        <button id="btnClearTrail" class="btn btn-small">Clear trail</button>
+      <div class="row small field-tools">
+        <label class="toggle"><input type="checkbox" id="showTrail" checked> Trail</label>
+        <label class="toggle"><input type="checkbox" id="showRoute" checked> Route</label>
+        <button id="btnClearTrail" class="btn btn-small btn-ghost">Clear trail</button>
       </div>
     </div>
     <div class="canvas-wrap"><canvas id="canvas"></canvas>
       <div id="recBadge" class="rec-badge hidden">● REC</div>
-      <div id="previewBadge" class="preview-badge hidden">SIMULATED PREVIEW of your PID code</div>
+      <div id="previewBadge" class="preview-badge hidden">SIMULATED PREVIEW of your code</div>
+      <div id="previewBar" class="preview-bar hidden" role="group" aria-label="Preview playback">
+        <button type="button" id="previewPlay" class="btn btn-small" aria-label="Pause preview">❚❚</button>
+        <button type="button" id="previewReplay" class="btn btn-small" aria-label="Replay preview from the start">⟲</button>
+        <input type="range" id="previewScrub" min="0" max="1000" step="1" value="0" aria-label="Preview position">
+        <span id="previewTime" class="preview-time">0.0 / 0.0 s</span>
+        <select id="previewSpeed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <span id="previewGap" class="preview-gap"></span>
+        <button type="button" id="previewClose" class="btn btn-small btn-ghost" aria-label="Close preview">×</button>
+      </div>
+      <div id="fieldHint" class="field-hint">
+        <b>Ready when you are</b>
+        <span>Connect the simulator (no robot needed) or your SPIKE hub to start driving.</span>
+        <button type="button" id="fieldConnect" class="btn btn-primary">Connect</button>
+      </div>
     </div>
     <div class="tiles">
-      <div class="tile"><span>Heading</span><b id="tHeading">–</b><small>getYaw frame</small></div>
-      <div class="tile"><span>Distance</span><b id="tDist">–</b><small>since recording</small></div>
+      <div class="tile tile-big"><span>Heading</span><b id="tHeading">–</b><small>gyro yaw</small></div>
+      <div class="tile tile-big"><span>Distance</span><b id="tDist">–</b><small>since recording</small></div>
       <div class="tile"><span>Speed</span><b id="tSpeed">–</b><small>commanded</small></div>
-      <div class="tile"><span id="tLeftLabel">Left · F</span><b id="tLeft">–</b><small>encoder deg</small></div>
-      <div class="tile"><span id="tRightLabel">Right · E</span><b id="tRight">–</b><small>encoder deg</small></div>
-      <div class="tile"><span>Hub</span><b id="tHub">–</b><small id="tAge">telemetry</small></div>
+      <div class="tile"><span id="tLeftLabel">Left · F</span><b id="tLeft">–</b><small>encoder °</small></div>
+      <div class="tile"><span id="tRightLabel">Right · E</span><b id="tRight">–</b><small>encoder °</small></div>
+      <div class="tile"><span>Hub</span><b id="tHub">–</b><small id="tAge">state</small></div>
     </div>
-    <section id="robotDiagnostics" class="diagnostics" aria-label="Battery and motor encoder status"></section>
-    <div class="log" id="log" role="region" aria-label="Recent application messages" tabindex="0"></div>
-  </section>
-
-  <!-- RIGHT: route -->
-  <section class="panel route">
-    <div class="route-head">
-      <input id="routeName" class="route-name" value="Untitled route" spellcheck="false" aria-label="Route name">
-    </div>
-    <div class="summary" id="summary"></div>
-    <ol class="timeline" id="timeline"></ol>
-    <div class="row">
-      <select id="insertKind" class="grow" aria-label="Movement to insert">
-        <option value="forward">Forward</option><option value="reverse">Reverse</option>
-        <option value="pivot_right">Pivot right</option><option value="pivot_left">Pivot left</option>
-        <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
-        <option value="attachment">Attachment</option>
-      </select>
-      <button id="btnInsert" class="btn">+ Insert</button>
-      <button id="btnClearRoute" class="btn btn-danger-outline">Clear</button>
-    </div>
-    <div class="editor hidden" id="editor">
-      <h3>Movement <span id="edNum"></span> <span id="edSource" class="muted small"></span></h3>
-      <div class="form">
-        <label>Type<select id="edType">
-          <option value="forward">Forward</option><option value="reverse">Reverse</option>
-          <option value="pivot_left">Pivot left</option><option value="pivot_right">Pivot right</option>
-          <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
-          <option value="arc_rev_left">Reverse-left arc</option><option value="arc_rev_right">Reverse-right arc</option>
-          <option value="attachment">Attachment</option>
-        </select></label>
-        <label class="f-dist"><span id="edDistLabel">Distance (cm)</span><input id="edDist" type="number" step="0.1" min="0"></label>
-        <label class="f-arc">Right wheel (cm)<input id="edRight" type="number" step="0.1" min="0"></label>
-        <label class="f-att">Port<select id="edPort"><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option></select></label>
-        <label class="f-att">Position (°)<input id="edPos" type="number" step="1"></label>
-        <label class="f-head"><span id="edHeadLabel">Target heading (°)</span><input id="edHeading" type="number" step="1"></label>
-        <label>Speed (%)<input id="edSpeed" type="number" step="1" min="1"></label>
-        <label class="check f-slow"><input id="edSlow" type="checkbox"> slow approach (gyroDriveSlow)</label>
-        <label class="full">Notes<textarea id="edNotes" rows="2"></textarea></label>
-      </div>
-      <div class="recorded" id="edRecorded"></div>
-      <div class="row wrap">
-        <button id="edApply" class="btn btn-primary">Apply</button>
-        <button id="edUp" class="btn" aria-label="Move movement up">▲</button>
-        <button id="edDown" class="btn" aria-label="Move movement down">▼</button>
-        <button id="edDup" class="btn">Duplicate</button>
-        <button id="edConvert" class="btn hidden">Convert to turn + drive</button>
-        <button id="edDelete" class="btn btn-danger-outline">Delete</button>
+    <div class="stage-lower">
+      <section id="robotDiagnostics" class="diagnostics" aria-label="Battery and motor encoder status"></section>
+      <div class="log-wrap">
+        <h2>Activity</h2>
+        <div class="log" id="log" role="region" aria-label="Recent application messages" tabindex="0"></div>
       </div>
     </div>
   </section>
 
-  <!-- BOTTOM: code -->
-  <section class="panel code">
-    <div class="code-head">
-      <div class="tabs">
-        <button class="tab active" data-tab="route">Route function</button>
-        <button class="tab" data-tab="full">Full program</button>
+  <!-- WORKSPACE: route editor and generated code -->
+  <section class="panel work" aria-label="Route and code">
+    <div class="work-head">
+      <div class="seg" role="tablist" aria-label="Route or code">
+        <button type="button" class="seg-tab active" role="tab" data-work="route" id="workTabRoute" aria-selected="true" aria-controls="workRoute">Route</button>
+        <button type="button" class="seg-tab" role="tab" data-work="code" id="workTabCode" aria-selected="false" aria-controls="workCode">Code <span id="warnCount" class="count hidden"></span></button>
       </div>
-      <div class="row wrap">
-        <button id="btnCopy" class="btn">Copy code</button>
-        <button id="btnExport" class="btn btn-primary">Export .py</button>
-        <button id="btnPreview" class="btn">▶ Preview (simulated)</button>
-        <button id="btnRun" class="btn btn-danger-outline hidden">Run on robot…</button>
-        <button id="btnRestart" class="btn hidden">Restart receiver</button>
-        <span class="sep"></span>
-        <button id="btnSave" class="btn">Save route</button>
-        <button id="btnOpen" class="btn">Open route</button>
-        <button id="btnNew" class="btn">New</button>
+      <div class="row file-actions">
+        <button id="btnSave" class="btn btn-small btn-ghost" title="Download this route as a .route.json file">Save</button>
+        <button id="btnOpen" class="btn btn-small btn-ghost" title="Open a saved .route.json file">Open</button>
+        <button id="btnNew" class="btn btn-small btn-ghost" title="Start a new empty route">New</button>
         <input id="fileOpen" type="file" accept=".json,application/json" class="hidden">
       </div>
     </div>
-    <div id="warnings" class="warnings"></div>
-    <pre id="code" class="codebox"></pre>
+
+    <div class="work-body route" id="workRoute" role="tabpanel" aria-labelledby="workTabRoute">
+      <div class="route-head">
+        <input id="routeName" class="route-name" value="Untitled route" spellcheck="false" aria-label="Route name">
+      </div>
+      <div class="summary" id="summary"></div>
+      <ol class="timeline" id="timeline"></ol>
+      <div class="row insert-row">
+        <select id="insertKind" class="grow" aria-label="Movement to insert">
+          <option value="forward">Forward</option><option value="reverse">Reverse</option>
+          <option value="pivot_right">Pivot right</option><option value="pivot_left">Pivot left</option>
+          <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
+          <option value="attachment">Attachment</option>
+        </select>
+        <button id="btnInsert" class="btn">+ Insert</button>
+        <button id="btnClearRoute" class="btn btn-danger-outline">Clear</button>
+      </div>
+      <div class="editor hidden" id="editor">
+        <h3>Movement <span id="edNum"></span> <span id="edSource" class="muted small"></span></h3>
+        <div class="form">
+          <label>Type<select id="edType">
+            <option value="forward">Forward</option><option value="reverse">Reverse</option>
+            <option value="pivot_left">Pivot left</option><option value="pivot_right">Pivot right</option>
+            <option value="arc_fwd_left">Forward-left arc</option><option value="arc_fwd_right">Forward-right arc</option>
+            <option value="arc_rev_left">Reverse-left arc</option><option value="arc_rev_right">Reverse-right arc</option>
+            <option value="attachment">Attachment</option>
+          </select></label>
+          <label class="f-dist"><span id="edDistLabel">Distance (cm)</span><input id="edDist" type="number" step="0.1" min="0"></label>
+          <label class="f-arc">Right wheel (cm)<input id="edRight" type="number" step="0.1" min="0"></label>
+          <label class="f-att">Port<select id="edPort"><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option></select></label>
+          <label class="f-att">Position (°)<input id="edPos" type="number" step="1"></label>
+          <label class="f-head"><span id="edHeadLabel">Target heading (°)</span><input id="edHeading" type="number" step="1"></label>
+          <label>Speed (%)<input id="edSpeed" type="number" step="1" min="1"></label>
+          <label class="check f-slow"><input id="edSlow" type="checkbox"> slow approach (finish slowly)</label>
+          <label class="full">Notes<textarea id="edNotes" rows="2"></textarea></label>
+        </div>
+        <div class="recorded" id="edRecorded"></div>
+        <div class="row wrap editor-actions">
+          <button id="edApply" class="btn btn-primary">Apply</button>
+          <button id="edUp" class="btn" aria-label="Move movement up">▲</button>
+          <button id="edDown" class="btn" aria-label="Move movement down">▼</button>
+          <button id="edDup" class="btn">Duplicate</button>
+          <button id="edConvert" class="btn hidden">Convert to turn + drive</button>
+          <button id="edDelete" class="btn btn-danger-outline">Delete</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="work-body code hidden" id="workCode" role="tabpanel" aria-labelledby="workTabCode">
+      <div class="code-head">
+        <div class="tabs">
+          <button class="tab active" data-tab="route">Route function</button>
+          <button class="tab" data-tab="full">Full program</button>
+        </div>
+        <button id="btnCopy" class="btn btn-small">Copy code</button>
+      </div>
+      <div id="warnings" class="warnings"></div>
+      <pre id="code" class="codebox"></pre>
+    </div>
+
+    <div class="work-actions">
+      <button id="btnPreview" class="btn">▶ Preview (simulated)</button>
+      <button id="btnExport" class="btn btn-primary">Export .py</button>
+      <button id="btnRun" class="btn btn-danger-outline hidden">Run on robot…</button>
+      <button id="btnRestart" class="btn hidden">Restart receiver</button>
+    </div>
   </section>
 </main>
 
@@ -237,12 +275,11 @@
 
 <!-- Settings dialog -->
 <dialog id="dlgSettings" class="dialog wide" aria-labelledby="settingsTitle">
-  <h2 id="settingsTitle">Calibration &amp; settings</h2>
-  <div id="pidInfo" class="small"></div>
+  <h2 id="settingsTitle">Settings</h2>
+  <p class="small muted">Motor ports are in <b>Robot setup</b>. Hover a name to see its config key.</p>
   <form id="settingsForm" class="settings-grid"></form>
   <div id="settingsMsg" class="small" role="status"></div>
   <div class="row end">
-    <button id="btnFromPid" class="btn">Load values from PID file</button>
     <button class="btn" data-close>Close</button>
     <button id="btnSaveSettings" class="btn btn-primary">Save settings</button>
   </div>
@@ -251,7 +288,7 @@
 <!-- Run confirm -->
 <dialog id="dlgRun" class="dialog" aria-labelledby="runTitle">
   <h2 id="runTitle">Run route on the robot?</h2>
-  <p>This uploads the full exported program to slot <b id="runSlot">18</b> and <b>starts it immediately</b>. The receiver stops while the route runs.</p>
+  <p>This uploads the full exported program to slot <b id="runSlot">—</b> and <b>starts it immediately</b>. The receiver stops while the route runs.</p>
   <ul class="small">
     <li>Wheels lifted, or robot in launch area with nothing in the way.</li>
     <li>Stop: the STOP button here, or the hub's center button.</li>

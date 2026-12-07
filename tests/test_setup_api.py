@@ -1,5 +1,4 @@
 # Python 3.11+; tests/test_setup_api.py; offline desktop setup/diagnostics contracts.
-import copy
 import asyncio
 import json
 
@@ -61,13 +60,6 @@ def test_settings_load_uses_fixed_schema_and_atomic_persistence(settings):
         Settings(settings.path)
 
 
-def test_imported_known_constants_use_shared_calibration(settings):
-    settings.validated_update({"pid": {"constants": {"DEG_PER_CM": 22.5, "ATT_MAX_DEG": 500, "MY_GAIN": 1.25}}})
-    assert settings.cal["DEG_PER_CM"] == 22.5
-    assert settings.section("attachments")["att_max_deg"] == 500
-    assert settings.section("pid")["constants"] == {"MY_GAIN": 1.25}
-
-
 def test_old_receiver_cannot_silently_use_new_attachment_reset_semantics():
     from app.robot_connection import ReceiverClient
     from hub.protocol import PROTOCOL_VERSION
@@ -78,116 +70,37 @@ def test_old_receiver_cannot_silently_use_new_attachment_reset_semantics():
     assert receiver.ready_error == ""
 
 
-async def test_setup_inspection_does_not_execute_pasted_source(client):
-    response = await client.post("/api/pid_analyze", json={"source": "raise RuntimeError('must never execute')\nGAIN = 2.5\ndef straight(distance, speed=20):\n    pass\n"})
-    assert response.status == 200
-    analysis = await response.json()
-    assert analysis["constants"]["GAIN"] == 2.5
-    assert any(function["name"] == "straight" for function in analysis["functions"])
+@pytest.mark.parametrize("name", ["pid_analyze", "pid_infer", "pid_template", "robot_template", "settings_from_pid", "setup"])
+async def test_retired_pid_endpoints_are_gone(client, name):
+    assert (await client.post(f"/api/{name}", json={})).status == 404
+    assert (await client.get(f"/api/{name}")).status == 405
 
 
-async def test_block_controller_downloads_do_not_change_active_settings(client):
-    controller = client.server.app[CONTROLLER_KEY]
-    before = controller.settings.to_dict()
-    source = await client.get("/api/pid_template")
-    assert source.status == 200
-    assert "KP_REVERSE = 0.7" in await source.text()
-    profile = await client.get("/api/robot_template")
-    assert profile.status == 200
-    assert (await profile.json())["pid"]["distance_unit"] == "degrees"
-    assert controller.settings.to_dict() == before
-
-
-async def test_automatic_setup_needs_only_source_and_chosen_motors(client):
-    from app.example_profiles import BLOCKS_PID_PATH
-    source = BLOCKS_PID_PATH.read_text()
-    inference = await client.post("/api/pid_infer", json={"source": source})
-    detected = await inference.json()
-    assert inference.status == 200 and detected["ready"], detected
-    assert detected["values"]["pid"]["distance_unit"] == "degrees"
-    controller = client.server.app[CONTROLLER_KEY]
-    controller.settings.data["pid"]["constants"] = {"OLD_SOURCE_ONLY": 123}
-    response = await client.post("/api/setup", json={"automatic": True, "values": {
-        "pid": {"source": source, "distance_unit": "cm"},
-        "hub": {"left_port": "B", "right_port": "A"},
-        "calibration": {"KP_DRIVE": 99},
-    }})
-    result = await response.json()
-    assert response.status == 200, result
-    saved = result["settings"]
-    assert saved["pid"]["distance_unit"] == "degrees"
-    assert saved["calibration"]["KP_DRIVE"] == 2
-    assert saved["pid"]["functions"]["drive"] == "gyroDrive"
-    assert saved["pid"]["constants"] == {}
-    assert saved["hub"]["left_port"] == "B" and saved["hub"]["right_port"] == "A"
-    assert Settings(controller.settings.path).section("pid")["constants"] == {}
-
-
-async def test_uninferable_pid_does_not_modify_settings(client):
-    controller = client.server.app[CONTROLLER_KEY]
-    before = controller.settings.to_dict()
-    response = await client.post("/api/setup", json={"automatic": True, "values": {
-        "pid": {"source": "def opaque(x, y, z):\n    pass\n"},
-    }})
-    assert response.status == 400
-    assert controller.settings.to_dict() == before
-
-
-async def test_automatic_setup_adapts_manual_speed_defaults_to_source_cap(client):
-    from app.example_profiles import BLOCKS_PID_PATH
-    source = BLOCKS_PID_PATH.read_text().replace("MAX_DRIVE_PCT = 40", "MAX_DRIVE_PCT = 2")
-    response = await client.post("/api/setup", json={"automatic": True, "values": {"pid": {"source": source}}})
-    body = await response.json()
-    assert response.status == 200, body
-    assert body["settings"]["driving"]["min_speed"] == 2
-    assert body["settings"]["driving"]["default_speed"] == 2
-
-
-def test_explicit_empty_constant_map_clears_old_overrides(settings):
-    settings.validated_update({"pid": {"constants": {"CUSTOM_GAIN": 7}}})
-    changes = settings.validated_update({"pid": {"constants": {}}})
-    assert settings.section("pid")["constants"] == {}
-    assert any("removed" in change for change in changes)
-
-
-async def test_setup_roundtrip_pasted_pid_ports_values(client, pid_source):
-    response = await client.get("/api/setup")
-    assert response.status == 200
-    initial = await response.json()
-    profile = copy.deepcopy(initial["settings"]["pid"])
-    profile.update({"source": pid_source, "name": "Workshop robot"})
-    response = await client.post("/api/setup", json={"values": {
-        "pid": profile, "hub": {"left_port": "A", "right_port": "B"},
+async def test_settings_endpoint_saves_robot_setup_and_ignores_retired_pid_fields(client):
+    response = await client.post("/api/settings", json={"values": {
+        "hub": {"left_port": "A", "right_port": "B"},
+        "attachments": {"att1_port": "C", "att2_port": "D"},
         "calibration": {"DEG_PER_CM": 20}, "startup": {"att1_mode": "absolute", "att1_position": 45},
+        "pid": {"source": "x = 1"}, "pid_file": "team.py",
     }})
     result = await response.json()
     assert response.status == 200, result
-    assert result["settings"]["pid"]["name"] == "Workshop robot"
-    assert result["source"] == pid_source
     assert result["settings"]["hub"]["left_port"] == "A"
+    assert "pid" not in result["settings"] and "pid_file" not in result["settings"]
     persisted = Settings(client.server.app[CONTROLLER_KEY].settings.path)
-    assert persisted.section("startup")["att1_position"] == 45
-    assert persisted.section("pid")["source"] == pid_source
-
-
-async def test_setup_failure_preserves_current_profile(client):
+    assert persisted.section("startup")["att1_position"] == 45 and persisted.cal["DEG_PER_CM"] == 20
     controller = client.server.app[CONTROLLER_KEY]
     before = controller.settings.to_dict()
-    response = await client.post("/api/setup", json={"values": {"pid": {"source": "def broken(:\n"}}})
-    assert response.status == 400
-    assert controller.settings.to_dict() == before
+    bad = await client.post("/api/settings", json={"values": {"hub": {"left_port": "C"}}})
+    assert bad.status == 400 and controller.settings.to_dict() == before
 
 
-async def test_setup_can_replace_a_missing_pid_file(client, pid_source, tmp_path):
-    controller = client.server.app[CONTROLLER_KEY]
-    controller.settings.data["pid_file"] = str(tmp_path / "missing.py")
-    response = await client.get("/api/setup")
-    initial = await response.json()
-    assert response.status == 200 and initial["source"] == ""
-    assert initial["analysis"]["warnings"]
-    response = await client.post("/api/setup", json={"values": {"pid": {"source": pid_source}}})
-    assert response.status == 200, await response.text()
-    assert (await response.json())["source"] == pid_source
+async def test_full_program_endpoint_returns_self_contained_program(client):
+    from app.program_check import check_self_contained
+    response = await client.get("/api/full_program")
+    assert response.status == 200
+    text = (await response.json())["text"]
+    assert check_self_contained(text) == [] and "runloop.run(main())" in text
 
 
 async def test_same_origin_and_http_method_boundaries(client):
@@ -221,7 +134,7 @@ async def test_diagnostics_disconnected_and_simulator_refresh(client):
     assert {m["role"] for m in live["motors"]} >= {"left_drive", "right_drive", "attachment_1", "attachment_2"}
     response = await client.post("/api/zero_motor", json={"index": 0})
     assert response.status == 200, await response.text()
-    response = await client.post("/api/setup", json={"values": {"hub": {"left_port": "A"}}})
+    response = await client.post("/api/settings", json={"values": {"hub": {"left_port": "A"}}})
     assert response.status == 400
     assert "Disconnect" in (await response.json())["error"]
 

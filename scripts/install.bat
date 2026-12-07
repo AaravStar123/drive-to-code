@@ -31,6 +31,11 @@ if not "%RESULT%"=="0" goto package_failed
 set "RESULT=%ERRORLEVEL%"
 if not "%RESULT%"=="0" goto package_failed
 echo.
+echo Checking this computer's setup ...
+".venv\Scripts\python.exe" launcher.py --check
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" goto check_failed
+echo.
 echo Running the self-tests (simulator only, no robot needed) ...
 ".venv\Scripts\python.exe" -m pytest -q
 set "RESULT=%ERRORLEVEL%"
@@ -55,6 +60,9 @@ echo Back up and move any partial .venv aside before retrying.
 goto cleanup
 :package_failed
 echo Package install failed. Review the errors above.
+goto cleanup
+:check_failed
+echo The setup check found a problem. Fix the FAIL lines above, then rerun scripts\install.bat.
 goto cleanup
 :tests_failed
 echo Self-tests failed. Review the errors above.

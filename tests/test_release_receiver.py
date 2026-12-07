@@ -1,4 +1,6 @@
 """Release regressions: queued motion must not outlive reset/stop barriers."""
+import pytest
+
 from tests.virtual_hub import VirtualHub
 
 
@@ -34,17 +36,23 @@ def assert_only_fresh_motion(calls):
     assert all(when >= .65 for when, *_ in calls)
 
 
-def test_reset_settling_backlog_requires_fresh_motion_after_ack(settings):
+@pytest.mark.parametrize("arrival", [.12, .345])
+def test_reset_settling_backlog_requires_fresh_motion_after_ack(settings, arrival):
+    # The receiver drains a bounded batch per tick, so an early backlog is
+    # blocked during settling; a late one (arrival .345) is still being
+    # dispatched after the reset ACK and must stay blocked there too.
     hub = VirtualHub(settings, limit_s=2)
     calls = capture_motion(hub)
     hub.at(.1, "Z 1 0\n")
-    hub.at(.12, heartbeat_backlog() + "D 27 300 300 800\nM 28 0 400\n")
+    hub.at(arrival, heartbeat_backlog() + "D 27 300 300 800\nM 28 0 400\n")
     hub.at(.65, "D 29 200 200 800\nM 30 0 250\n")
     hub.run(.9)
 
     ack = next(when for when, line in hub.received if line == "A 1 Z")
     blocked = [when for when, line in hub.received if line == "E motion blocked"]
-    assert len(blocked) == 2 and all(when > ack for when in blocked)
+    assert len(blocked) == 2
+    if arrival > .3:
+        assert all(when > ack for when in blocked), (ack, blocked)
     assert all(m.left_dps == m.right_dps == m.att1 == 0
                for when, m in hub.telemetry() if when < .65)
     assert_only_fresh_motion(calls)

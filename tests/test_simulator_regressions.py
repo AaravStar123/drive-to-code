@@ -307,7 +307,7 @@ motor_pair.stop(0)
     assert result["final"][1] > 10
 
 
-def test_recorded_attachment_reversals_replay_in_order(settings, pid_source):
+def test_recorded_attachment_reversals_replay_in_order(settings):
     from app.code_generator import build_program
     from tests.virtual_hub import VirtualHub
 
@@ -320,7 +320,7 @@ def test_recorded_attachment_reversals_replay_in_order(settings, pid_source):
     hub.run(5.0)
     route, _ = hub.record_route(start_after=0.3)
     assert [move.type for move in route.movements] == ["forward", "attachment", "attachment"]
-    source = build_program(pid_source, route, settings).text
+    source = build_program(route, settings).text
     result = simulate_program(source + "\nprint(motor.relative_position(port.C))", settings)
     assert result["status"] == "finished", result["error"]
     assert abs(int(result["console"][-1]) - route.movements[-1].position) <= 3

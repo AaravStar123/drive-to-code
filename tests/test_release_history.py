@@ -1,3 +1,4 @@
+import copy
 # Python 3.11+; tests/test_release_history.py; pytest; offline route/history regression tests.
 """History preserves commands and rebases only older calibration settings."""
 import json
@@ -58,8 +59,11 @@ def test_precision_rebases_both_histories_without_changing_manual_overrides(sett
     assert wheels(route) == [expected]
     assert route.meta["distance_decimals"] == 2
     assert not route.movements[0].pose_valid
-    with pytest.raises(ValueError, match="geometry"):
-        route.convert_arc(0)
+    # Recalibrated arcs convert from planned geometry, without touching history.
+    converted = copy.deepcopy(route)
+    assert converted.convert_arc(0) >= 1
+    assert not any(m.pose_valid for m in converted.movements)
+    assert route.to_json() == rebased
     assert route.redo() and route.name == "Renamed"
     assert wheels(route) == [expected]
     assert route.undo() and route.to_json() == rebased

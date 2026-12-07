@@ -195,14 +195,25 @@ async def test_releasing_a_combo_does_not_record_a_false_pivot(sim):
 
 
 async def test_combo_release_continues_if_key_still_held(sim):
+    # Checked against the controller's own grace window instead of fixed sleeps,
+    # so a loaded CI machine cannot oversleep past the brief stop.
+    from app.controller import RELEASE_GRACE_S
+
     sim.set_keys(["w", "d"])
     await asyncio.sleep(0.3)
+    assert sim.current_command()[0] == "arc_fwd_right"
+    released = time.monotonic()
     sim.set_keys(["d"])
-    await asyncio.sleep(0.05)
-    assert sim.current_command()[0] == "idle"          # W lifted first: brief stop
-    await asyncio.sleep(0.2)
-    sim.keepalive()
-    assert sim.current_command()[0] == "pivot_right"   # then the held key acts
+    if time.monotonic() - released < RELEASE_GRACE_S:
+        assert sim.current_command()[0] == "idle"      # W lifted first: brief stop
+    assert 0 < sim._release_until - released <= RELEASE_GRACE_S + 0.01
+
+    def pivoting():
+        sim.keepalive()
+        return sim.current_command()[0] == "pivot_right"
+
+    assert await wait_for(pivoting)                    # then the held key acts
+    assert time.monotonic() - released >= RELEASE_GRACE_S - 0.01
     sim.set_keys([])
 
 

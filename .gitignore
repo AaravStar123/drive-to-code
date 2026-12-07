@@ -7,3 +7,5 @@ config.json.bak
 routes/autosave.route.json
 .ruff_cache/
 pytest-results.xml
+config.broken-*.json
+.venv-*/
