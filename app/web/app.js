@@ -248,8 +248,10 @@ function renderUnified() {
 $("btnZeroAtt").onclick = async () => { try { await api("zero_attachments", {}); toast("Attachment positions are now 0."); } catch (e) { toast(e.message, true); } };
 $("btnRecord").onclick = toggleRecord;
 function toggleRecord() {
+  if (state.status.busy) { toast("Wait for the current operation to finish."); return; }
   if (!state.status.controls && !state.status.recording) { toast("Connect first (simulator or robot)."); return; }
-  send({ type: "record", on: !state.status.recording });
+  if (!state.status.recording && window.programRunner) { window.programRunner.requestRecording(); return; }
+  if (!send({ type: "record", on: !state.status.recording })) toast("The app connection is unavailable. Reconnect before recording.", true);
 }
 $("btnUndo").onclick = () => routeOp("undo");
 $("btnRedo").onclick = () => routeOp("redo");
@@ -259,7 +261,10 @@ function setBanner(kind, text) { const b = $("banner"); b.className = `banner ba
 let wasRecording = false, wasShowingRecording = false;
 function renderStatus() {
   const s = state.status;
-  if (s.recording && !wasRecording) state.trail = [];
+  if (s.recording && !wasRecording) {
+    state.trail = []; state.preview = null;
+    $("previewBadge").classList.add("hidden"); $("previewBar")?.classList.add("hidden");
+  }
   wasRecording = !!s.recording;
   const badge = $("modeBadge");
   if (s.mode === "sim") { badge.className = "badge badge-sim"; badge.textContent = "SIMULATION"; }
@@ -291,9 +296,9 @@ function renderStatus() {
   const sp = $("speed"); sp.max = s.max_speed; sp.min = s.min_speed || 5;
   if (document.activeElement !== sp) { sp.value = s.speed; $("speedVal").textContent = s.speed; }
   $("speedMax").textContent = s.max_speed;
-  $("btnRun").classList.toggle("hidden", s.mode !== "real");
-  $("btnRestart").classList.toggle("hidden", !(s.mode === "real" && s.busy));
-  controls.setEnabled(!!s.controls && !s.estop && ws?.readyState === 1);
+  $("btnRun").classList.remove("hidden");
+  $("btnRestart").classList.toggle("hidden", !(s.mode === "real" && s.busy && !s.receiver_active));
+  controls.setEnabled(!!s.controls && !s.estop && ws?.readyState === 1 && !window.fieldWorkspace?.editing);
   if (s.estop) setBanner("err", `EMERGENCY STOP is latched. Robot stopped. Clear with ${controls.label("clear_estop")} or click 'Clear E-stop'. Release held keys before driving.`);
   else if (s.status === "link_lost") setBanner("err", "LINK LOST: no telemetry from the robot. It has been told to stop and the hub watchdog stops it. Controls disabled.");
   else if (s.busy) setBanner("warn", `Hub is ${s.busy}. Manual driving is disabled. STOP or the hub button stops it.`);
@@ -519,7 +524,11 @@ async function api(name, body) {
 }
 let fullRequest = 0;
 function updateCopyState() { $("btnCopy").disabled = !!state.routeReplacement || (state.tab === "full" && !state.fullReady); }
-function invalidateFull() { state.routeGeneration++; fullRequest++; state.fullReady = false; state.fullProgram = ""; updateCopyState(); }
+function invalidateFull() {
+  state.routeGeneration++; fullRequest++; state.fullReady = false; state.fullProgram = "";
+  state.preview = null; $("previewBadge").classList.add("hidden"); $("previewBar")?.classList.add("hidden");
+  updateCopyState();
+}
 async function loadFull() {
   if (state.routeReplacement) return;
   const request = ++fullRequest, generation = state.routeGeneration;
@@ -618,21 +627,34 @@ function download(name, text, type) {
 $("btnPreview").onclick = async () => {
   $("btnPreview").disabled = true;
   try {
-    const r = await api("preview", {});
+    const payload = window.programRunner?.payload() || {};
+    const generation = state.routeGeneration;
+    window.programRunner?.setPending("sim");
+    const r = await api("preview", payload);
+    if (!("source" in payload) && generation !== state.routeGeneration) { toast("The route changed while simulating. Run the current route again."); return; }
     if (r.status !== "finished") toast(`Preview ${r.status}: ${r.error}`, true);
-    startPreview(r);
-  } catch (e) { toast(e.message, true); }
-  $("btnPreview").disabled = false;
+    startPreview(r, !("source" in payload));
+    window.programRunner?.showPreview(r);
+  } catch (e) { toast(e.message, true); window.programRunner?.showError(e.message); }
+  finally { $("btnPreview").disabled = false; window.programRunner?.setPending(null); }
 };
 let confirmedRunSlot = null;
+let confirmedRunPayload = {}, confirmedRunGeneration = null;
 $("btnRun").onclick = async () => {
   releaseAll("run confirmation"); $("btnRun").disabled = true;
   try {
+    confirmedRunPayload = window.programRunner?.payload() || {};
+    confirmedRunGeneration = state.routeGeneration;
+    const programLabel = window.programRunner?.label() || "Recorded route";
+    window.programRunner?.setPending("destination");
     const settings = acceptSettings(await api("settings"));
     confirmedRunSlot = settings.hub.run_slot; $("runSlot").textContent = confirmedRunSlot;
+    $("runProgramName").textContent = programLabel;
+    $("runLiveDetails").hidden = "source" in confirmedRunPayload;
+    $("runUploadDetails").hidden = !("source" in confirmedRunPayload);
     $("runConfirm").checked = false; $("btnRunGo").disabled = true; $("dlgRun").showModal();
   } catch (error) { toast(`Could not load the run destination: ${error.message}`, true); }
-  finally { $("btnRun").disabled = false; }
+  finally { $("btnRun").disabled = false; window.programRunner?.setPending(null); }
 };
 $("runConfirm").onchange = (e) => $("btnRunGo").disabled = !e.target.checked;
 $("btnRunGo").onclick = async () => {
@@ -644,12 +666,17 @@ $("btnRunGo").onclick = async () => {
       confirmedRunSlot = settings.hub.run_slot; $("runSlot").textContent = confirmedRunSlot; $("runConfirm").checked = false;
       toast("The destination slot changed. Review the new slot and confirm again.", true); return;
     }
+    if (!("source" in confirmedRunPayload) && confirmedRunGeneration !== state.routeGeneration) {
+      $("dlgRun").close(); toast("The recorded route changed. Choose Run on hub again to use the latest route.", true); return;
+    }
     // The server rejects a slot that differs from its current run destination.
-    const r = await api("run_on_robot", { confirm: true, slot: confirmedRunSlot });
-    $("dlgRun").close(); toast(`Route started from slot ${r.slot}.`);
+    window.programRunner?.setPending("hub");
+    const r = await api("run_on_robot", { confirm: true, slot: confirmedRunSlot, ...confirmedRunPayload });
+    $("dlgRun").close(); toast(r.persistent ? "Recorded route running. The hub link stays active." : `Python started from slot ${r.slot}.`);
+    window.programRunner?.showHub(r.slot);
   }
-  catch (e) { toast(e.message, true); }
-  finally { $("btnRunGo").disabled = !$("runConfirm").checked; }
+  catch (e) { toast(e.message, true); window.programRunner?.showError(e.message); }
+  finally { $("btnRunGo").disabled = !$("runConfirm").checked; window.programRunner?.setPending(null); }
 };
 $("btnRestart").onclick = async () => { try { await api("restart_receiver", {}); } catch (e) { toast(e.message, true); } };
 
@@ -815,7 +842,7 @@ function flowStates(status, route, ui = {}) {
     { id: "connect", state: connected ? "done" : "current", hint: connectHint },
     { id: "record", state: recording ? "recording" : moves ? "done" : connected ? "current" : "todo", hint: recording ? "Recording · R to stop" : moves ? `${plural(moves)} recorded` : "Press R, then drive" },
     { id: "edit", state: editable ? "ready" : "todo", hint: editable ? "Optional · tidy moves" : "Tidy each move" },
-    { id: "export", state: !editable ? "todo" : ui.exported ? "done" : "current", hint: !editable ? "Preview, then export" : ui.exported ? "Exported" : "Preview, then export" },
+    { id: "export", state: !editable ? "todo" : ui.exported ? "done" : "current", hint: !editable ? "Record, then run" : ui.exported ? "Exported · ready to run" : "Run on hub or in simulator" },
   ];
 }
 function renderFlow() {
@@ -830,14 +857,16 @@ function renderFlow() {
   }
 }
 function setWorkTab(name) {
-  const tab = name === "code" ? "code" : "route";
+  const tab = ["code", "python"].includes(name) ? name : "route";
   document.querySelectorAll(".seg-tab[data-work]").forEach((button) => {
     const on = button.dataset.work === tab;
     button.classList.toggle("active", on); button.setAttribute("aria-selected", String(on));
   });
   $("workRoute")?.classList.toggle("hidden", tab !== "route");
   $("workCode")?.classList.toggle("hidden", tab !== "code");
+  $("workPython")?.classList.toggle("hidden", tab !== "python");
   state.workTab = tab;
+  if (tab === "python") window.programRunner?.selectPython();
 }
 document.querySelectorAll(".seg-tab[data-work]").forEach((button) => { button.onclick = () => setWorkTab(button.dataset.work); });
 function onFlowStep(id) {
@@ -852,7 +881,7 @@ function onFlowStep(id) {
   } else if (id === "edit") {
     setWorkTab("route");
     if (state.selected < 0 && state.route.movements.length && !routeLoading) { rememberDraft(); state.selected = 0; renderRoute(); }
-  } else if (id === "export") setWorkTab("code");
+  } else if (id === "export") { setWorkTab("code"); $("runSource")?.focus(); }
 }
 document.querySelectorAll("#flowSteps [data-step]").forEach((button) => { button.onclick = () => onFlowStep(button.dataset.step); });
 if ($("fieldConnect")) $("fieldConnect").onclick = () => $("btnConnect").click();
@@ -904,14 +933,15 @@ function previewGap(route, trace) {
   const turn = Number.isFinite(heading) ? Math.abs(((end[3] - heading) % 360 + 540) % 360 - 180) : null;
   return { cm: Math.hypot(end[1] - last.end_xy[0], end[2] - last.end_xy[1]), deg: turn };
 }
-function startPreview(r) {
+function startPreview(r, compareRoute = true) {
   const trace = Array.isArray(r.trace) ? r.trace.filter((point) => Array.isArray(point) && point.length >= 4 && point.slice(0, 4).every(Number.isFinite)) : [];
   if (!trace.length) { stopPreview(); toast("Preview returned no valid positions.", true); return; }
-  state.preview = { trace, t0: performance.now(), offset: 0, rate: +($("previewSpeed")?.value || 1) || 1, paused: false, status: r.status };
+  state.preview = { trace, t0: performance.now(), offset: 0, rate: +($("previewSpeed")?.value || 1) || 1, paused: false, status: r.status, compareRoute };
+  if ($("previewCompare")) { $("previewCompare").checked = false; $("previewCompare").disabled = !compareRoute; }
   $("previewBadge").classList.remove("hidden");
   $("fieldHint")?.classList.add("hidden");
   $("previewBar")?.classList.remove("hidden");
-  const gap = previewGap(state.route, trace), label = $("previewGap");
+  const gap = compareRoute ? previewGap(state.route, trace) : null, label = $("previewGap");
   if (label) {
     label.textContent = gap ? `ends ${fmt(gap.cm)} cm${gap.deg == null ? "" : ` · ${fmt(gap.deg)}°`} from recording` : "";
     label.className = `preview-gap${gap && (gap.cm > 3 || (gap.deg ?? 0) > 5) ? " is-off" : ""}`;
@@ -958,7 +988,7 @@ if ($("previewBar")) {
   };
 }
 function draw() {
-  try { drawFrame(); canvasError = false; }
+  try { window.fieldWorkspace?.tick(); if (!window.fieldWorkspace?.rendererActive) drawFrame(); canvasError = false; }
   catch (error) { if (!canvasError) { log(`Field drawing skipped a frame: ${error.message}`, "warn"); canvasError = true; } }
   finally { requestAnimationFrame(draw); }
 }
@@ -974,25 +1004,34 @@ function drawFrame() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalAlpha = 1; ctx.setLineDash([]);
   ctx.clearRect(0, 0, W, H);
-  const pad = 14, sc = Math.min((W - 2 * pad) / FIELD.w, (H - 2 * pad) / FIELD.h);
-  const ox = (W - FIELD.w * sc) / 2, oy = (H - FIELD.h * sc) / 2;
-  const P = (x, y) => [ox + x * sc, oy + (FIELD.h - y) * sc];
+  const matView = window.fieldMatView, field = matView?.dimensions() || FIELD;
+  const pad = 14, sc = Math.min((W - 2 * pad) / field.w, (H - 2 * pad) / field.h);
+  const ox = (W - field.w * sc) / 2, oy = (H - field.h * sc) / 2;
+  const P = (x, y) => [ox + x * sc, oy + (field.h - y) * sc];
   // mat
-  const colors = fieldColors();
-  ctx.fillStyle = colors.mat; ctx.fillRect(ox, oy, FIELD.w * sc, FIELD.h * sc);
-  ctx.strokeStyle = colors.grid; ctx.lineWidth = 1;
-  for (let x = 0; x <= FIELD.w; x += 10) { const [a, b] = P(x, 0), [, d] = P(x, FIELD.h); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(a, d); ctx.stroke(); }
-  for (let y = 0; y <= FIELD.h; y += 10) { const [a, b] = P(0, y), [c] = P(FIELD.w, y); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, b); ctx.stroke(); }
-  ctx.strokeStyle = colors.border; ctx.lineWidth = 2; ctx.strokeRect(ox, oy, FIELD.w * sc, FIELD.h * sc);
+  const colors = { ...fieldColors() };
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = colors.mat; ctx.fillRect(ox, oy, field.w * sc, field.h * sc);
+  const hasMat = matView?.draw(ctx, ox, oy, field.w * sc, field.h * sc) || false;
+  if (hasMat) Object.assign(colors, { grid: "#18304426", border: "#667080", label: "#172432", start: "#a66b00", trail: "#b77900" });
+  if (!matView || matView.showGrid()) {
+    ctx.strokeStyle = colors.grid; ctx.lineWidth = 1;
+    for (let x = 0; x <= field.w; x += 10) { const [a, b] = P(x, 0), [, d] = P(x, field.h); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(a, d); ctx.stroke(); }
+    for (let y = 0; y <= field.h; y += 10) { const [a, b] = P(0, y), [c] = P(field.w, y); ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, b); ctx.stroke(); }
+  }
+  ctx.strokeStyle = colors.border; ctx.lineWidth = 2; ctx.strokeRect(ox, oy, field.w * sc, field.h * sc);
   ctx.fillStyle = colors.text; ctx.font = "11px Segoe UI, sans-serif";
-  ctx.fillText("FLL table 236 × 114 cm · grid 10 cm", ox + 6, oy + FIELD.h * sc - 6);
+  if (!hasMat) ctx.fillText(`${field.w} × ${field.h} cm · grid 10 cm`, ox + 6, oy + field.h * sc - 6);
+  ctx.shadowColor = hasMat ? "#ffffff" : "transparent"; ctx.shadowBlur = hasMat ? 3 : 0;
   // start marker
-  const st = state.settings?.field || { start_x_cm: 30, start_y_cm: 25 };
+  const draftStart = window.fieldWorkspace?.startPosition();
+  const st = draftStart ? { start_x_cm: draftStart.x, start_y_cm: draftStart.y } : state.settings?.field || { start_x_cm: 30, start_y_cm: 25 };
   const [sx, sy] = P(st.start_x_cm, st.start_y_cm);
-  ctx.strokeStyle = colors.start; ctx.setLineDash([4, 4]); ctx.strokeRect(sx - 8 * sc, sy - 10 * sc, 16 * sc, 20 * sc); ctx.setLineDash([]);
-  ctx.fillStyle = colors.start; ctx.fillText("start", sx - 12, sy + 10 * sc + 13);
+  const footprint = window.fieldWorkspace?.robotSize() || state.settings?.robot || { width_cm: 16, length_cm: 20 };
+  ctx.strokeStyle = colors.start; ctx.setLineDash([4, 4]); ctx.strokeRect(sx - footprint.width_cm / 2 * sc, sy - footprint.length_cm / 2 * sc, footprint.width_cm * sc, footprint.length_cm * sc); ctx.setLineDash([]);
+  ctx.fillStyle = colors.start; ctx.fillText("start", sx - 12, sy + footprint.length_cm / 2 * sc + 13);
   // recorded route
-  if ($("showRoute").checked) {
+  if ($("showRoute").checked && (!state.preview || (state.preview.compareRoute && $("previewCompare")?.checked))) {
     state.route.movements.forEach((m, i) => {
       if (![m.start_xy, m.end_xy].every((point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite))) return;
       if (typeof m.type !== "string" || (m.type.startsWith("arc") && !Number.isFinite(m.start_heading))) return;
@@ -1001,7 +1040,7 @@ function drawFrame() {
         ctx.fillStyle = "#35d07f"; ctx.fillRect(x2 - 4, y2 - 4, 8, 8);
         ctx.fillStyle = colors.label; ctx.fillText(`${i + 1}`, x2 + 6, y2 + 12); return;
       }
-      const col = m.type.startsWith("arc") ? "#ffa62b" : m.type.startsWith("pivot") ? "#b18cff" : "#4cc9f0";
+      const col = m.type.startsWith("arc") ? (hasMat ? "#a85800" : "#ffa62b") : m.type.startsWith("pivot") ? (hasMat ? "#7042bd" : "#b18cff") : (hasMat ? "#007d9d" : "#4cc9f0");
       ctx.strokeStyle = col; ctx.lineWidth = i === state.selected ? 4 : 2;
       ctx.beginPath(); ctx.moveTo(x1, y1);
       if (m.type.startsWith("arc")) {
@@ -1016,7 +1055,7 @@ function drawFrame() {
     });
   }
   // live trail
-  if ($("showTrail").checked && state.trail.length > 1) {
+  if (!state.preview && $("showTrail").checked && state.trail.length > 1) {
     ctx.strokeStyle = colors.trail; ctx.lineWidth = 1.5; ctx.globalAlpha = .6; ctx.beginPath();
     state.trail.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); });
     ctx.stroke(); ctx.globalAlpha = 1;
@@ -1026,14 +1065,15 @@ function drawFrame() {
     const tr = state.preview.trace, t = previewNow(state.preview, performance.now());
     if (!tr.length) { state.preview = null; $("previewBadge").classList.add("hidden"); return; }
     if (typeof renderPreviewBar === "function") renderPreviewBar();
-    ctx.strokeStyle = "#b18cff"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.beginPath();
+    const previewColor = hasMat ? "#7042bd" : "#b18cff";
+    ctx.strokeStyle = previewColor; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.beginPath();
     let cur = tr[0];
     for (const p of tr) { if (p[0] > t) break; cur = p; const [a, b] = P(p[1], p[2]); p === tr[0] ? ctx.moveTo(a, b) : ctx.lineTo(a, b); }
     ctx.stroke(); ctx.setLineDash([]);
-    if (cur) drawRobot(P, cur[1], cur[2], cur[3], sc, "#b18cff", true);
+    if (cur) drawRobot(P, cur[1], cur[2], cur[3], sc, previewColor, true);
   }
   // robot
-  if (state.tel) drawRobot(P, state.tel.x, state.tel.y, state.tel.heading, sc, state.status.mode === "sim" ? "#ffa62b" : "#35d07f", false);
+  if (state.tel && !state.preview) drawRobot(P, state.tel.x, state.tel.y, state.tel.heading, sc, state.status.mode === "sim" ? "#ffa62b" : "#35d07f", false);
 }
 function drawRobot(P, x, y, heading, sc, color, ghost) {
   if (![x, y, heading, sc].every(Number.isFinite) || sc <= 0) return;
@@ -1041,7 +1081,8 @@ function drawRobot(P, x, y, heading, sc, color, ghost) {
   ctx.save();
   try {
     ctx.translate(cx, cy); ctx.rotate(heading * Math.PI / 180);
-    const w = 16 * sc, l = 20 * sc;
+    const size = window.fieldWorkspace?.robotSize() || state.settings?.robot || { width_cm: 16, length_cm: 20 };
+    const w = size.width_cm * sc, l = size.length_cm * sc;
     ctx.fillStyle = ghost ? "transparent" : color + "33"; ctx.strokeStyle = color; ctx.lineWidth = 2;
     if (ghost) ctx.setLineDash([4, 3]);
     ctx.beginPath();

@@ -230,6 +230,9 @@ class Recorder:
         self._completed: dict[int, Movement | None] = {}
         self._warned_boundary = False
         self._pending: _PendingTransition | None = None
+        self._trace = None
+        self._trace_base = None
+        self._trace_prefix = None
 
     # ---- control ---------------------------------------------------------
     def start(self, first: Sample):
@@ -243,6 +246,33 @@ class Recorder:
         self._warned_boundary = False
         self._pending = None
         self._last_sample = first
+        from .replay import measured_trace
+        previous = measured_trace(self.route) if self.route.movements else None
+        self._trace = [list(p) for p in previous] if previous else ([] if not self.route.movements else None)
+        self._trace_prefix = self._trace[-1].copy() if self._trace else [0, 0, 0, round(first.heading * 10), 0, 0]
+        self._trace_base = first
+        self._trace_sample(first)
+
+    def invalidate_trace(self):
+        self._trace = None
+
+    def _trace_sample(self, sample):
+        if self._trace is None:
+            return
+        from .replay import MAX_POINTS
+        if len(self._trace) >= MAX_POINTS:
+            self._trace = None
+            self.events.append("Replay sample limit reached; split long recordings into separate runs")
+            return
+        base, prefix = self._trace_base, self._trace_prefix
+        elapsed = ((sample.hub_ms - base.hub_ms) % HUB_TICKS_PERIOD if sample.hub_ms is not None and base.hub_ms is not None
+                   else round((sample.t - base.t) * 1000))
+        stamp = prefix[0] + elapsed + (10 if prefix[0] else 0)
+        if self._trace and stamp <= self._trace[-1][0]:
+            return
+        attachments = [NO_MOTOR if NO_MOTOR in (sample.att[i], base.att[i]) else prefix[4 + i] + sample.att[i] - base.att[i] for i in (0, 1)]
+        self._trace.append([stamp, prefix[1] - (sample.pos_left - base.pos_left), prefix[2] + sample.pos_right - base.pos_right,
+                            round(sample.heading * 10), *attachments])
 
     def stop(self, now: float | None = None, *, boundary: Sample | None = None):
         if not self.active:
@@ -262,6 +292,10 @@ class Recorder:
         for i in list(self._att):
             self._finish_att(i, self._last_sample)
         self.active = False
+        if self._trace is not None and len(self._trace) >= 2:
+            from .replay import signature
+            self.route.meta["replay"] = {"version": 1, "signature": signature(self.route), "points": self._trace}
+        self._trace = None
 
     def _new_order(self) -> int:
         order = self._sequence
@@ -481,6 +515,8 @@ class Recorder:
         if self._last_sample is not None and (s.t < self._last_sample.t or s == self._last_sample):
             return  # Delayed/out-of-order telemetry cannot move a boundary backwards.
         self._last_sample = s
+        if self.active:
+            self._trace_sample(s)
         if self.active and self._att:
             self._att_sample(s)
         p = self._pending
@@ -542,7 +578,7 @@ def build_movement(kind, speed, start: Sample, end: Sample, samples, settings) -
     rec = settings.section("recording")
     dl = end.pos_left - start.pos_left
     dr = end.pos_right - start.pos_right
-    distance = abs(dl) / cal["DEG_PER_CM"]              # port F, like gyroDrive
+    distance = ((abs(dl) + abs(dr)) / 2 if kind in STRAIGHT else abs(dl)) / cal["DEG_PER_CM"]
     turned = end.heading - start.heading
     if distance < rec["min_distance_cm"] and abs(turned) < rec["min_turn_deg"]:
         return None
@@ -613,7 +649,7 @@ def _merge(a: Movement, b: Movement, settings) -> Movement:
     enc["left_delta"] = a.encoder["left_delta"] + b.encoder["left_delta"]
     enc["right_delta"] = a.encoder["right_delta"] + b.encoder["right_delta"]
     dec = settings.section("recording")["distance_decimals"]
-    dist = abs(enc["left_delta"]) / settings.cal["DEG_PER_CM"]
+    dist = (abs(enc["left_delta"]) + abs(enc["right_delta"])) / 2 / settings.cal["DEG_PER_CM"]
     return Movement(
         type=a.type,
         distance_cm=round(dist, dec) if a.type in STRAIGHT else 0.0,

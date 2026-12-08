@@ -102,8 +102,8 @@ async def local_browser_boundary(request, handler):
     response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; "
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'self' blob:; object-src 'none'; "
         "base-uri 'none'; frame-ancestors 'none'"
     )
     return response
@@ -333,13 +333,17 @@ def make_app(controller: Controller | None = None) -> web.Application:
                 res = build_program(ctl.route, ctl.settings)
                 return web.json_response({"text": res.text, "report": res.report, "warnings": res.warnings})
             if name == "preview":
-                return web.json_response(await ctl.preview_run())
+                if "source" in body and not isinstance(body["source"], str):
+                    raise ValueError("Python source must be text")
+                return web.json_response(await ctl.preview_run(body.get("source")))
             if name == "run_on_robot":
                 if body.get("confirm") is not True:
                     raise ValueError("Confirm the run before starting it")
                 if "slot" in body and body["slot"] != ctl.settings.section("hub")["run_slot"]:
                     raise ValueError("The run slot changed; review the destination again")
-                return web.json_response(await ctl.run_on_robot(True))
+                if "source" in body and not isinstance(body["source"], str):
+                    raise ValueError("Python source must be text")
+                return web.json_response(await ctl.run_on_robot(True, body.get("source")))
             if name == "unified_attachments":
                 if type(body.get("on")) is not bool:
                     raise ValueError("on must be true or false")
@@ -366,6 +370,13 @@ def make_app(controller: Controller | None = None) -> web.Application:
                     changes = ctl.save_settings(body.get("values", {}))
                     return web.json_response({"changes": changes, "settings": ctl.settings_view()})
                 return web.json_response(ctl.settings_view())
+            if name == "start_position":
+                position = await ctl.set_start_position(body.get("x"), body.get("y"))
+                return web.json_response({"position": position, "settings": ctl.settings_view(), "route": route_snapshot()})
+            if name == "reset_position":
+                field = ctl.settings.section("field")
+                position = await ctl.set_start_position(field["start_x_cm"], field["start_y_cm"], reset_heading=True)
+                return web.json_response({"position": position, "settings": ctl.settings_view(), "route": route_snapshot()})
             if name == "quit":
                 await ctl.shutdown()
                 asyncio.get_running_loop().call_later(0.3, app[QUIT_EVENT_KEY].set)

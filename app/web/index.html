@@ -6,6 +6,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <script src="/static/theme.js"></script>
+<script src="/static/host-config.js"></script>
+<script src="/static/browser-host.js"></script>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/setup.css">
 <link rel="stylesheet" href="/static/controls.css">
@@ -26,7 +28,7 @@
     <button type="button" class="flow-step" data-step="connect"><span class="flow-num">1</span><span class="flow-copy"><b>Connect</b><small class="flow-hint">Simulator or robot</small></span></button>
     <button type="button" class="flow-step" data-step="record"><span class="flow-num">2</span><span class="flow-copy"><b>Drive &amp; record</b><small class="flow-hint">Press R, then drive</small></span></button>
     <button type="button" class="flow-step" data-step="edit"><span class="flow-num">3</span><span class="flow-copy"><b>Edit route</b><small class="flow-hint">Tidy each move</small></span></button>
-    <button type="button" class="flow-step" data-step="export"><span class="flow-num">4</span><span class="flow-copy"><b>Export code</b><small class="flow-hint">Preview, then export</small></span></button>
+      <button type="button" class="flow-step" data-step="export"><span class="flow-num">4</span><span class="flow-copy"><b>Run Python</b><small class="flow-hint">Replay your recorded route</small></span></button>
   </nav>
 
   <div class="conn">
@@ -54,6 +56,16 @@
 
 <div id="banner" class="banner banner-warn">Not connected. Driving controls are disabled until you connect to the simulator or your robot.</div>
 
+<section id="recordingStatus" class="recording-strip" data-phase="idle" aria-label="Recording status">
+  <span class="recording-lamp" aria-hidden="true"></span>
+  <div class="recording-copy" role="status" aria-live="polite" aria-atomic="true">
+    <strong id="recordingLabel">NOT RECORDING</strong>
+    <span id="recordingHint">Connect, then press Start recording. Driving alone does not save a route.</span>
+  </div>
+  <span id="recordingCount" class="recording-count">0 moves saved</span>
+  <span id="recordingTimer" class="recording-timer" aria-label="Recording duration">00:00</span>
+</section>
+
 <main class="layout">
   <!-- DRIVE: everything needed while the robot moves -->
   <section class="panel drive" aria-label="Drive controls">
@@ -63,7 +75,16 @@
         <span id="precisionTag" class="tag hidden">PRECISION</span></div>
     </div>
 
-    <button id="btnRecord" class="btn btn-record btn-wide"><span class="rec-dot"></span><span id="recText">Start recording</span><kbd>R</kbd></button>
+    <button id="btnRecord" class="btn btn-record btn-wide" aria-pressed="false" aria-describedby="recordingHint"><span class="rec-dot"></span><span id="recText">Start recording</span><kbd>R</kbd></button>
+    <div class="record-guide" aria-label="How to record">
+      <h3>Your first recording</h3>
+      <ol>
+        <li><b>Start recording.</b> Wait for the red <strong>RECORDING</strong> indicator.</li>
+        <li><b>Drive your route.</b> Hold <span id="recordDriveKeys">W A S D</span> or use the pad below. Release to stop moving.</li>
+        <li><b>Stop &amp; save.</b> Click the red button again. Then choose <strong>Run on hub</strong> or <strong>Run in simulator</strong>.</li>
+      </ol>
+      <p>Press <kbd id="recordShortcut">R</kbd> to start / stop. Next time, choose a <b>new recording</b> or <b>continue this route</b>.</p>
+    </div>
 
     <div class="pad" id="pad">
       <div class="key diag" data-keys="w a" title="Forward-left arc (W+A)"><b>↖</b></div>
@@ -138,7 +159,35 @@
         <button id="btnClearTrail" class="btn btn-small btn-ghost">Clear trail</button>
       </div>
     </div>
+    <div class="mat-picker">
+      <label class="mat-choice" for="fieldMatSelect"><span>FLL mat</span><select id="fieldMatSelect" aria-describedby="fieldMatInfo fieldMatStatus"></select></label>
+      <label class="toggle mat-grid"><input type="checkbox" id="fieldGrid"> 10 cm grid</label>
+      <div class="mat-caption"><span id="fieldMatInfo"></span><a id="fieldMatCredit" href="https://robovibe.afarago.hu/mission" target="_blank" rel="noopener noreferrer">Maps from RoboVibe ↗</a></div>
+      <p id="fieldMatStatus" class="small muted" role="status" hidden></p>
+    </div>
+    <div class="field-viewbar" role="toolbar" aria-label="Mat workspace">
+      <div class="seg field-modes"><button id="field2D" type="button" class="seg-tab active" aria-pressed="true">2D</button><button id="field3D" type="button" class="seg-tab" aria-pressed="false">3D</button></div>
+      <button id="fieldFit" type="button" class="btn btn-small">Fit view</button>
+      <button id="fieldResetPosition" type="button" class="btn btn-small">Reset to START</button>
+      <button id="fieldRobotSize" type="button" class="btn btn-small" aria-haspopup="dialog" aria-controls="dlgRobotSize">Robot size</button>
+      <details class="field-layers"><summary class="btn btn-small">Layers</summary><div>
+        <label><input id="fieldModels" type="checkbox" checked> Mission models</label>
+        <label><input id="fieldLabels" type="checkbox" checked> Mission labels</label>
+        <label><input id="fieldWalls" type="checkbox" checked> Table walls</label>
+      </div></details>
+      <button id="fieldExpand" type="button" class="btn btn-small btn-ghost" aria-pressed="false">Expand ↗</button>
+    </div>
+    <div class="field-guide"><span id="fieldViewHint">Hover a mission. Drag START to position your robot.</span><span id="fieldSceneStatus" role="status"></span></div>
     <div class="canvas-wrap"><canvas id="canvas"></canvas>
+      <div id="fieldWebGL" class="field-webgl" hidden></div>
+      <div id="fieldMissionLayer" class="field-mission-layer" aria-label="Mission locations"></div>
+      <button id="fieldStartHandle" type="button" class="field-start-handle" aria-describedby="fieldStartHelp">⠿ START</button>
+      <aside id="missionCard" class="mission-card" aria-label="Mission details" hidden>
+        <button id="missionCardClose" type="button" class="btn btn-small btn-ghost" aria-label="Close mission details">×</button>
+        <span id="missionCardId" class="mission-card-id"></span><h3 id="missionCardTitle"></h3>
+        <div id="missionPhotos" class="mission-photos"></div><ul id="missionScores"></ul>
+        <a id="missionGuide" target="_blank" rel="noopener noreferrer">Official mission guide ↗</a>
+      </aside>
       <div id="recBadge" class="rec-badge hidden">● REC</div>
       <div id="previewBadge" class="preview-badge hidden">SIMULATED PREVIEW of your code</div>
       <div id="previewBar" class="preview-bar hidden" role="group" aria-label="Preview playback">
@@ -147,14 +196,17 @@
         <input type="range" id="previewScrub" min="0" max="1000" step="1" value="0" aria-label="Preview position">
         <span id="previewTime" class="preview-time">0.0 / 0.0 s</span>
         <select id="previewSpeed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <label class="preview-compare"><input id="previewCompare" type="checkbox"> Compare route</label>
         <span id="previewGap" class="preview-gap"></span>
         <button type="button" id="previewClose" class="btn btn-small btn-ghost" aria-label="Close preview">×</button>
       </div>
-      <div id="fieldHint" class="field-hint">
-        <b>Ready when you are</b>
-        <span>Connect the simulator (no robot needed) or your SPIKE hub to start driving.</span>
-        <button type="button" id="fieldConnect" class="btn btn-primary">Connect</button>
-      </div>
+    </div>
+    <div class="field-start-row"><span id="fieldStartHelp">Drag START before recording. Arrow keys move it 1 cm; Shift + arrows move 10 cm.</span><output id="fieldStartPosition">30, 25 cm</output></div>
+    <label class="mission-picker" for="fieldMissionSelect">Mission guide <select id="fieldMissionSelect"><option value="">Hover a model or choose a mission…</option></select></label>
+    <div id="fieldHint" class="field-hint">
+      <b>Ready when you are</b>
+      <span>Connect the simulator (no robot needed) or your SPIKE hub to start driving.</span>
+      <button type="button" id="fieldConnect" class="btn btn-primary">Connect</button>
     </div>
     <div class="tiles">
       <div class="tile tile-big"><span>Heading</span><b id="tHeading">–</b><small>gyro yaw</small></div>
@@ -179,6 +231,7 @@
       <div class="seg" role="tablist" aria-label="Route or code">
         <button type="button" class="seg-tab active" role="tab" data-work="route" id="workTabRoute" aria-selected="true" aria-controls="workRoute">Route</button>
         <button type="button" class="seg-tab" role="tab" data-work="code" id="workTabCode" aria-selected="false" aria-controls="workCode">Code <span id="warnCount" class="count hidden"></span></button>
+        <button type="button" class="seg-tab" role="tab" data-work="python" id="workTabPython" aria-selected="false" aria-controls="workPython">Python file</button>
       </div>
       <div class="row file-actions">
         <button id="btnSave" class="btn btn-small btn-ghost" title="Download this route as a .route.json file">Save</button>
@@ -249,11 +302,34 @@
       <pre id="code" class="codebox"></pre>
     </div>
 
-    <div class="work-actions">
-      <button id="btnPreview" class="btn">▶ Preview (simulated)</button>
-      <button id="btnExport" class="btn btn-primary">Export .py</button>
-      <button id="btnRun" class="btn btn-danger-outline hidden">Run on robot…</button>
-      <button id="btnRestart" class="btn hidden">Restart receiver</button>
+    <div class="work-body python-editor hidden" id="workPython" role="tabpanel" aria-labelledby="workTabPython">
+      <div class="row wrap">
+        <button id="btnOpenPython" type="button" class="btn btn-small">Open .py</button>
+        <button id="btnUseRecorded" type="button" class="btn btn-small">Use recorded code</button>
+        <input id="filePython" type="file" accept=".py,text/x-python,text/plain" class="hidden">
+      </div>
+      <label for="pythonSource" class="small"><b id="pythonFilename">Your SPIKE Prime Python</b></label>
+      <p class="small muted">Paste a complete SPIKE App 3 program, or open a .py file. The program runs as written, including its motor ports.</p>
+      <textarea id="pythonSource" class="python-source" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="pythonEditorHint" placeholder="import runloop&#10;&#10;async def main():&#10;    print('Hello, SPIKE!')&#10;&#10;runloop.run(main())"></textarea>
+      <span id="pythonEditorHint" class="small muted">Choose Python editor below to run this code. Your recorded route is kept separately.</span>
+    </div>
+
+    <div class="run-panel" aria-label="Run Python">
+      <div class="run-heading"><span class="run-mark" aria-hidden="true">▶</span><div><h2>Run Python</h2><p>Run here. No copy-paste into the SPIKE app.</p></div></div>
+      <label class="run-source-label" for="runSource">Program
+        <select id="runSource"><option value="route">Recorded route</option><option value="python">Python editor (.py)</option></select>
+      </label>
+      <p id="runHint" class="small muted">Record a route first, or open a Python file.</p>
+      <div class="work-actions">
+        <button id="btnRun" class="btn btn-primary">▶ Run on hub</button>
+        <button id="btnPreview" class="btn">Run in simulator</button>
+        <button id="btnExport" class="btn btn-small btn-ghost">Export route .py</button>
+        <button id="btnRestart" class="btn hidden">Return to manual driving</button>
+      </div>
+      <div id="programResult" class="program-result" hidden>
+        <strong id="programResultTitle" role="status"></strong>
+        <pre id="programConsole" class="program-console" tabindex="0" aria-label="Python output"></pre>
+      </div>
     </div>
   </section>
 </main>
@@ -281,6 +357,19 @@
 </dialog>
 
 <!-- Settings dialog -->
+<dialog id="dlgRobotSize" class="dialog robot-size-dialog" aria-labelledby="robotSizeTitle">
+  <h2 id="robotSizeTitle">Size your robot</h2>
+  <p class="small muted">Measure the overall footprint, including attachments. The field updates as you type.</p>
+  <div class="robot-size-fields">
+    <label>Width <span class="muted">cm · left to right</span><input id="robotWidth" type="number" min="1" max="100" step="0.1"></label>
+    <label>Length <span class="muted">cm · front to back</span><input id="robotLength" type="number" min="1" max="100" step="0.1"></label>
+    <label>Height <span class="muted">cm · bottom to top</span><input id="robotHeight" type="number" min="1" max="100" step="0.1"></label>
+  </div>
+  <p id="robotSizeFeedback" class="small" role="status"></p>
+  <div class="row end"><button type="button" class="btn" data-close>Cancel</button><button id="robotSizeSave" type="button" class="btn btn-primary">Save robot size</button></div>
+</dialog>
+
+<!-- Settings dialog -->
 <dialog id="dlgSettings" class="dialog wide" aria-labelledby="settingsTitle">
   <h2 id="settingsTitle">Settings</h2>
   <p class="small muted">Motor ports are in <b>Robot setup</b>. Hover a name to see its config key.</p>
@@ -292,14 +381,27 @@
   </div>
 </dialog>
 
+<!-- A fresh recording saves the previous take; continuing is explicit. -->
+<dialog id="dlgRecording" class="dialog" aria-labelledby="recordingChoiceTitle">
+  <h2 id="recordingChoiceTitle">New recording or continue?</h2>
+  <p id="recordingChoiceHint">There are already movements in this route.</p>
+  <div class="recording-choices">
+    <button id="btnRecordFresh" type="button" class="choice-card"><b>New recording</b><span>Download the current route, then start with an empty route and a clear field.</span></button>
+    <button id="btnRecordContinue" type="button" class="choice-card"><b>Continue this route</b><span>Add more movements to the end of the current route.</span></button>
+  </div>
+  <div class="row end"><button class="btn" data-close>Cancel</button></div>
+</dialog>
+
 <!-- Run confirm -->
 <dialog id="dlgRun" class="dialog" aria-labelledby="runTitle">
-  <h2 id="runTitle">Run route on the robot?</h2>
-  <p>This uploads the full exported program to slot <b id="runSlot">—</b> and <b>starts it immediately</b>. The receiver stops while the route runs.</p>
+  <h2 id="runTitle">Run Python on the hub?</h2>
+  <p>Program: <b id="runProgramName">Recorded route</b>.</p>
+  <p id="runLiveDetails">Runs inside the connected receiver: live telemetry and STOP remain active. Attachments return to their captured starting positions on completion.</p>
+  <p id="runUploadDetails" hidden>This uploads your Python to slot <b id="runSlot">—</b> and starts it. The Bluetooth session stays open, and the receiver returns automatically when the program finishes.</p>
   <ul class="small">
     <li>Wheels lifted, or robot in launch area with nothing in the way.</li>
     <li>Stop: the STOP button here, or the hub's center button.</li>
-    <li>Afterwards click <b>Restart receiver</b> to drive manually again.</li>
+    <li>Afterwards click <b>Return to manual driving</b> to record or drive again.</li>
   </ul>
   <label class="check"><input type="checkbox" id="runConfirm"> I checked the robot is safe to move</label>
   <div class="row end"><button class="btn" data-close>Cancel</button><button id="btnRunGo" class="btn btn-danger" disabled>Run now</button></div>
@@ -325,7 +427,11 @@
 
 <div id="toast" class="toast hidden" role="status"></div>
 <script src="/static/controls.js"></script>
+<script src="/static/field-geometry.js"></script>
+<script src="/static/field-mats.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/workflow.js"></script>
+<script src="/static/field-workspace.js"></script>
 <script src="/static/setup.js"></script>
 <script src="/static/diagnostics.js"></script>
 </body>

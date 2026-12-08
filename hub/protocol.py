@@ -43,7 +43,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-PROTOCOL_VERSION = 4  # 4: P (attachment to position). 3: hub yaw wraps, boundary telemetry.
+PROTOCOL_VERSION = 5  # 5: persistent, data-only recorded-route runner and progress.
 
 STATE_IDLE = 0
 STATE_DRIVING = 1
@@ -143,6 +143,15 @@ class HubError:
     text: str
 
 
+@dataclass
+class RunState:
+    run_id: int
+    phase: str
+    step: int
+    total: int
+    message: str = ""
+
+
 def parse_line(line: str):
     """Parse one hub->laptop line. Returns a dataclass or None if unknown."""
     parts = line.strip().split()
@@ -161,6 +170,8 @@ def parse_line(line: str):
             return Ack(int(parts[1]), parts[2])
         if tag == "E":
             return HubError(" ".join(parts[1:]))
+        if tag == "RUN" and len(parts) >= 5 and parts[2] in ("loading", "running", "returning", "finished", "stopped", "error"):
+            return RunState(int(parts[1]), parts[2], int(parts[3]), int(parts[4]), " ".join(parts[5:]))
     except ValueError:
         return None
     return None

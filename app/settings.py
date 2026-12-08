@@ -74,7 +74,8 @@ DEFAULTS: dict = {
         "max_sim_seconds": 180,
     },
     "field": {"width_cm": 236.2, "height_cm": 114.3,
-              "start_x_cm": 30.0, "start_y_cm": 25.0, "start_screen_angle": 0.0},
+               "start_x_cm": 30.0, "start_y_cm": 25.0, "start_screen_angle": 0.0},
+    "robot": {"width_cm": 16.0, "length_cm": 20.0, "height_cm": 12.0},
     "codegen": {"function_name": "recorded_run", "reset_gyro_at_start": True,
                 "inline_comments": True, "settle_ms": 0},
 }
@@ -101,6 +102,7 @@ LIMITS = {
     ("simulator", "track_cm"): (0.1, 200), ("simulator", "loop_ms"): (0.1, 100),
     ("simulator", "max_sim_seconds"): (1, 3600),
     ("field", "width_cm"): (1, 10000), ("field", "height_cm"): (1, 10000),
+    ("robot", "width_cm"): (1, 100), ("robot", "length_cm"): (1, 100), ("robot", "height_cm"): (1, 100),
     ("startup", "att1_position"): (0, 359), ("startup", "att2_position"): (0, 359),
     ("startup", "speed"): (1, 100), ("startup", "timeout_ms"): (250, 60000),
 }

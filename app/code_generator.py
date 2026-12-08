@@ -92,12 +92,45 @@ TURN_GAIN = 8          # wheel deg/s per degree still to turn
 MIN_DRIVE_DPS = 60     # slowest wheel speed that still moves reliably
 MIN_TURN_DPS = 60
 TURN_TOLERANCE = 1     # degrees
-ATT_TOLERANCE = 3      # degrees
+ATT_TOLERANCE = 1      # encoder degrees, verified after braking
 SLOW_START = 0.7       # slow approach: fraction of the distance at full speed
 SLOW_FACTOR = 0.4      # slow approach: speed fraction for the last part
 STALL_MS = 800         # no progress for this long ends a movement
 SETTLE_LIMIT_MS = 400  # longest wait for the wheels to stop after a movement
 LOOP_MS = 10
+ATT_SETTLE_MS = 80
+_attachment_origins = {}
+_return_origins = {}
+
+
+def motion_guard():
+    # The persistent receiver replaces this with its STOP/watchdog gate.
+    pass
+
+
+def motion_attachment(port_id, velocity):
+    # The receiver replaces this hook to keep attachment telemetry current.
+    pass
+
+
+async def motion_sleep(ms):
+    motion_guard()
+    await runloop.sleep_ms(ms)
+    motion_guard()
+
+
+def capture_attachments():
+    _attachment_origins.clear()
+    _return_origins.clear()
+    for p in (ATTACHMENT_1, ATTACHMENT_2):
+        try:
+            here = motor.relative_position(p)
+        except OSError as exc:
+            if exc.args and exc.args[0] in (19, 6):
+                continue
+            raise
+        _attachment_origins[p] = here
+        _return_origins[p] = here
 
 motor_pair.pair(motor_pair.PAIR_1, LEFT_WHEEL, RIGHT_WHEEL)
 
@@ -116,9 +149,12 @@ def get_yaw():
 
 
 def tank(left, right):
+    motion_guard()
     # Never command a wheel faster than the drive speed cap.
     cap = MAX_DEG * MAX_DRIVE_PCT / 100
-    left, right = clamp(left, -cap, cap), clamp(right, -cap, cap)
+    peak = max(abs(left), abs(right), cap)
+    if peak > 0:
+        left, right = left * cap / peak, right * cap / peak
     motor_pair.move_tank(motor_pair.PAIR_1, int(left * LEFT_SIGN), int(right * RIGHT_SIGN),
                          acceleration=ACCEL)
 
@@ -162,9 +198,9 @@ def deadline_ms(degrees, dps):
 
 async def reset_gyro():
     stop_wheels()
-    await runloop.sleep_ms(200)  # a moving reset gives a bad zero
+    await motion_sleep(200)  # a moving reset gives a bad zero
     motion_sensor.reset_yaw(0)
-    await runloop.sleep_ms(50)
+    await motion_sleep(50)
 
 
 async def halt(result):
@@ -175,7 +211,7 @@ async def halt(result):
     while time.ticks_diff(time.ticks_ms(), started) < SETTLE_LIMIT_MS:
         if abs(motor.velocity(LEFT_WHEEL)) < 5 and abs(motor.velocity(RIGHT_WHEEL)) < 5:
             break
-        await runloop.sleep_ms(LOOP_MS)
+        await motion_sleep(LOOP_MS)
     return result
 
 
@@ -208,7 +244,7 @@ async def drive(cm, speed, heading, slow=False):
             base = max(floor, min(limit, (2 * ACCEL * (total - done)) ** 0.5))
             correction = clamp(STEER_GAIN * wrap180(heading - get_yaw()), -base / 2, base / 2)
             tank(direction * base + correction, direction * base - correction)
-            await runloop.sleep_ms(LOOP_MS)
+            await motion_sleep(LOOP_MS)
     finally:
         stop_wheels()
 
@@ -236,7 +272,7 @@ async def turn(heading, sweep, speed):
             error = goal - turned
             if abs(error) <= TURN_TOLERANCE:
                 stop_wheels()
-                await runloop.sleep_ms(100)
+                await motion_sleep(100)
                 now = get_yaw()
                 turned += wrap180(now - last)
                 last = now
@@ -248,7 +284,7 @@ async def turn(heading, sweep, speed):
             velocity = clamp(abs(error) * TURN_GAIN, floor, peak)
             velocity = velocity if error > 0 else -velocity
             tank(velocity, -velocity)
-            await runloop.sleep_ms(LOOP_MS)
+            await motion_sleep(LOOP_MS)
     finally:
         stop_wheels()
 
@@ -282,50 +318,162 @@ async def arc(left_cm, right_cm, speed, heading, sweep):
             want = total_turn * done / total
             correction = clamp(STEER_GAIN * (want - turned), -abs(base) / 2, abs(base) / 2)
             tank(left_speed + correction, right_speed - correction)
-            await runloop.sleep_ms(LOOP_MS)
+            await motion_sleep(LOOP_MS)
     finally:
         stop_wheels()
 
 
-async def attachment(p, sign, position, speed):
-    # Move to a position in degrees from the route-start zero. False = stuck.
-    velocity = max(1, int(ATT_MAX_DEG * clamp(abs(speed), 0, 100) / 100))
-    target = int(round(position * sign))
-    watch = Watch("attachment", deadline_ms(target - motor.relative_position(p), velocity))
-    motor.run_to_relative_position(p, target, velocity)
+def attachment_speed(p, velocity):
+    motion_guard()
+    if velocity:
+        motor.run(p, int(velocity))
+    else:
+        motor.stop(p, stop=motor.HOLD)
+    motion_attachment(p, velocity)
+
+
+async def position_attachments(moves, speed):
+    # Explicit closed-loop positioning: never depend on an un-awaited SDK move.
+    peak = max(1, int(ATT_MAX_DEG * clamp(abs(speed), 0, 100) / 100))
+    watches = [Watch("attachment", deadline_ms(target - motor.relative_position(p), max(peak / 3, 1)))
+               for p, target in moves]
+    settled = None
     try:
         while True:
-            current = motor.relative_position(p)
-            if abs(target - current) <= ATT_TOLERANCE:
-                return True
-            if not watch.ok(current):
-                return False
-            await runloop.sleep_ms(LOOP_MS)
+            motion_guard()
+            all_settled = True
+            for (p, target), watch in zip(moves, watches):
+                current = motor.relative_position(p)
+                error = target - current
+                if abs(error) <= ATT_TOLERANCE:
+                    attachment_speed(p, 0)
+                    if abs(motor.velocity(p)) >= 5:
+                        all_settled = False
+                else:
+                    all_settled = False
+                    if not watch.ok(current):
+                        return False
+                    velocity = min(peak, max(12, abs(error) * 8), (2000 * abs(error)) ** 0.5)
+                    attachment_speed(p, velocity if error > 0 else -velocity)
+            now = time.ticks_ms()
+            if all_settled:
+                if settled is None:
+                    settled = now
+                if time.ticks_diff(now, settled) >= ATT_SETTLE_MS:
+                    return True
+            else:
+                settled = None
+            await motion_sleep(LOOP_MS)
     finally:
-        motor.stop(p, stop=motor.HOLD)
+        for p, _ in moves:
+            motor.stop(p, stop=motor.HOLD)
+            motion_attachment(p, 0)
+
+
+async def attachment(p, sign, position, speed):
+    origin = _attachment_origins.get(p, 0)
+    return await position_attachments([(p, origin + int(round(position * sign)))], speed)
 
 
 async def attachments_together(position, speed):
     # Unified attachment motor: both attachments run at the same time to the
     # same position (degrees from the route-start zero). False = stuck.
-    velocity = max(1, int(ATT_MAX_DEG * clamp(abs(speed), 0, 100) / 100))
-    moves = [(ATTACHMENT_1, int(round(position * ATT1_SIGN))),
-             (ATTACHMENT_2, int(round(position * ATT2_SIGN)))]
-    far = max(abs(target - motor.relative_position(p)) for p, target in moves)
-    watch = Watch("attachments", deadline_ms(far, velocity))
-    for p, target in moves:
-        motor.run_to_relative_position(p, target, velocity)
+    moves = [(ATTACHMENT_1, _attachment_origins.get(ATTACHMENT_1, 0) + int(round(position * ATT1_SIGN))),
+             (ATTACHMENT_2, _attachment_origins.get(ATTACHMENT_2, 0) + int(round(position * ATT2_SIGN)))]
+    return await position_attachments(moves, speed)
+
+
+async def return_attachments():
+    await halt(True)
+    if _return_origins and not await position_attachments(list(_return_origins.items()), 25):
+        raise RuntimeError("Attachments did not return to their run-start positions")
+
+
+async def replay_trace(points, offset=0):
+    # [hub_ms, left/right forward encoder degrees, yaw tenths, attachment 1/2]
+    # Time-based feed-forward plus encoder and gyro feedback preserves curves,
+    # acceleration and simultaneous attachment motion across key transitions.
+    if len(points) < 2:
+        return True
+    left0 = -motor.relative_position(LEFT_WHEEL) * LEFT_SIGN
+    right0 = motor.relative_position(RIGHT_WHEEL) * RIGHT_SIGN
+    started = time.ticks_ms()
+    index, last_yaw, yaw = 0, get_yaw(), get_yaw()
+    end_ms = points[-1][offset]
+    watches = [Watch("replay wheel", end_ms + 6000), Watch("replay wheel", end_ms + 6000)]
+    att_watches = [Watch("replay attachment", end_ms + 6000), Watch("replay attachment", end_ms + 6000)]
+    settled = None
     try:
         while True:
-            errors = [abs(target - motor.relative_position(p)) for p, target in moves]
-            if max(errors) <= ATT_TOLERANCE:
-                return True
-            if not watch.ok(-sum(errors)):
-                return False
-            await runloop.sleep_ms(LOOP_MS)
+            motion_guard()
+            elapsed = time.ticks_diff(time.ticks_ms(), started)
+            if elapsed > end_ms + 5000:
+                raise RuntimeError("Recorded trajectory did not reach its final pose")
+            while index + 1 < len(points) - 1 and elapsed >= points[index + 1][offset]:
+                index += 1
+            a, b = points[index], points[index + 1]
+            duration = max(1, b[offset] - a[offset])
+            f = clamp((elapsed - a[offset]) / duration, 0, 1)
+            target = [a[offset + k] + (b[offset + k] - a[offset + k]) * f for k in (1, 2, 3, 4, 5)]
+            feed = [(b[offset + k] - a[offset + k]) * 1000 / duration if elapsed < end_ms else 0 for k in (1, 2, 4, 5)]
+            current = [-motor.relative_position(LEFT_WHEEL) * LEFT_SIGN - left0,
+                       motor.relative_position(RIGHT_WHEEL) * RIGHT_SIGN - right0]
+            angle = get_yaw()
+            yaw += wrap180(angle - last_yaw)
+            last_yaw = angle
+            heading_error = target[2] / 10 - yaw
+            # Encoder feed-forward already carries the measured curvature.
+            # A smaller gyro trim avoids double-steering short transitions.
+            correction = clamp(3 * heading_error, -150, 150)
+            wheel_errors = [target[i] - current[i] for i in (0, 1)]
+            center_error = (wheel_errors[0] + wheel_errors[1]) / 2
+            commands = [feed[0] + wheel_errors[0] * 6 + correction,
+                        feed[1] + wheel_errors[1] * 6 - correction]
+            finished = elapsed >= end_ms and abs(center_error) <= 2 and abs(heading_error) <= 1.5
+            if finished:
+                stop_wheels()
+            else:
+                tank(commands[0], commands[1])
+            for i in (0, 1):
+                if abs(commands[i]) > 20 and abs(wheel_errors[i]) > 4:
+                    if not watches[i].ok(current[i]):
+                        raise RuntimeError("Drive motor stalled during replay")
+                else:
+                    watches[i].changed = time.ticks_ms()
+            for i, p in enumerate((ATTACHMENT_1, ATTACHMENT_2)):
+                desired = target[3 + i]
+                if desired <= -900000:
+                    continue
+                if p not in _attachment_origins:
+                    if abs(desired) > ATT_TOLERANCE:
+                        raise RuntimeError("A recorded attachment motor is missing")
+                    continue
+                sign = ATT1_SIGN if i == 0 else ATT2_SIGN
+                here = (motor.relative_position(p) - _attachment_origins[p]) * sign
+                error = desired - here
+                velocity = clamp(feed[2 + i] + error * 10, -ATT_MAX_DEG, ATT_MAX_DEG)
+                if elapsed >= end_ms and abs(error) <= ATT_TOLERANCE:
+                    attachment_speed(p, 0)
+                else:
+                    attachment_speed(p, velocity * sign)
+                if abs(error) > ATT_TOLERANCE or abs(motor.velocity(p)) >= 5:
+                    finished = False
+                if abs(error) > 3 and abs(velocity) > 15:
+                    if not att_watches[i].ok(here):
+                        raise RuntimeError("Attachment stalled during replay")
+                else:
+                    att_watches[i].changed = time.ticks_ms()
+            finished = finished and max(abs(motor.velocity(p)) for p in (LEFT_WHEEL, RIGHT_WHEEL)) < 5
+            if finished:
+                if settled is None:
+                    settled = time.ticks_ms()
+                if time.ticks_diff(time.ticks_ms(), settled) >= ATT_SETTLE_MS:
+                    return True
+            else:
+                settled = None
+            await motion_sleep(LOOP_MS)
     finally:
-        for p, _ in moves:
-            motor.stop(p, stop=motor.HOLD)
+        stop_all()
 '''
 
 _STARTUP = '''
@@ -352,10 +500,12 @@ async def attachment_startup(p, mode, position, velocity, timeout, skip_missing)
                 if time.ticks_diff(time.ticks_ms(), started) >= timeout:
                     raise RuntimeError("Attachment startup positioning timed out")
                 command = min(velocity, max(20, int(abs(error) * 10)))
-                motor.run(p, command if error > 0 else -command)
-                await runloop.sleep_ms(10)
+                attachment_speed(p, command if error > 0 else -command)
+                await motion_sleep(10)
         motor.stop(p, stop=motor.HOLD)
-        motor.reset_relative_position(p, 0)
+        # Keep the physical encoder frame intact so return-to-start can restore
+        # even a nonzero, multi-turn position captured before startup homing.
+        _attachment_origins[p] = motor.relative_position(p)
     finally:
         motor.stop(p, stop=motor.HOLD)
     return True
@@ -369,7 +519,9 @@ _RESERVED = {"port", "motion_sensor", "motor", "motor_pair", "runloop", "time", 
              "ATT_TOLERANCE", "SLOW_START", "SLOW_FACTOR", "STALL_MS", "SETTLE_LIMIT_MS", "LOOP_MS", "halt", "clamp", "wrap180",
              "get_yaw", "tank", "stop_wheels", "stop_all", "Watch", "deadline_ms", "reset_gyro",
              "wheel_travel", "drive", "turn", "arc", "attachment", "attachments_together",
-             "attachment_startup", "main"}
+              "attachment_startup", "main", "motion_guard", "motion_attachment", "motion_sleep",
+              "capture_attachments", "attachment_speed", "position_attachments", "return_attachments",
+              "replay_trace", "_attachment_origins", "_return_origins", "ATT_SETTLE_MS"}
 
 
 def _allocate(preferred: str, occupied: set) -> str:
@@ -454,8 +606,8 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
     use_startup = False
     if startup is None:
         for p in att_ports:
-            body.append(f"motor.reset_relative_position({att_constants[p][0]}, 0)"
-                        "  # attachment must start where it was when recording began")
+            body.append(f"_attachment_origins[{att_constants[p][0]}] = motor.relative_position({att_constants[p][0]})"
+                        "  # capture the run-start attachment position")
     else:
         velocity = max(1, int(settings.section("attachments")["att_max_deg"] * startup["speed"] / 100))
         for i in (1, 2):
@@ -469,6 +621,8 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
             res.warnings.append("Attachment startup uses SPIKE motor absolute/relative encoders; "
                                 "zero only marks the current position")
 
+    from .replay import route_trace
+    trace, trace_kind = route_trace(route, settings)
     moves = []
     yaw_now = 0.0
     for index, m in enumerate(route.movements, 1):
@@ -546,10 +700,17 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
         moves.append(first + comment + ("\n" + rest if rest else ""))
 
     settle = int(_number(cg.get("settle_ms", 0), "settle_ms"))
-    for index, command in enumerate(moves):
-        body.append(command)
-        if settle > 0 and index < len(moves) - 1:
-            body.append(f"await runloop.sleep_ms({settle})  # settle before the next movement")
+    if trace:
+        body.append("await replay_trace([")
+        body.extend("    " + repr(tuple(point)) + "," for point in trace)
+        body.append("])")
+        if trace_kind == "legacy":
+            res.warnings.append("Legacy recording: replay reconstructed from encoder/gyro endpoints. Re-record for full timing and simultaneous attachment capture.")
+    else:
+        for index, command in enumerate(moves):
+            body.append(command)
+            if settle > 0 and index < len(moves) - 1:
+                body.append(f"await runloop.sleep_ms({settle})  # settle before the next movement")
 
     lines = [
         "# ==========================================================================",
@@ -567,7 +728,7 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
     ]
     for command in body or ["pass"]:
         lines.extend("    " + line for line in command.splitlines())
-    lines += ["", "", "async def main():", "    try:", f"        await {name}()", "    finally:",
+    lines += ["", "", "async def main():", "    capture_attachments()", "    try:", f"        await {name}()", "        await return_attachments()", "    finally:",
               "        stop_all()", "", "", "runloop.run(main())", ""]
     res.code = "\n".join(lines)
     compile(res.code, "recorded_route.py", "exec")

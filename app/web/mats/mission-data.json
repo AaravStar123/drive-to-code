@@ -1,0 +1,1343 @@
+{
+  "fll2026future": {
+    "guide": "https://firstinspires.blob.core.windows.net/fll/futureedition/3-8/fll-future-3-8-bioglow-game-missions.pdf",
+    "areas": [
+      {"key":"M01-young","label":"M01","name":"Mighty Microbiomes · Young Forest","x":22,"y":91,"width":13,"length":14,"height":14,"rotation":0,"score":[{"type":"range","description":"Keystone species in a microbiome (maximum 3 per microbiome)","score":20},{"type":"binary","description":"Three in the young forest and the opposite invasive queen knocked down","score":40}],"photos":["/static/mats/missions/fll2026future/m01.jpg"]},
+      {"key":"M01-hollow","label":"M01","name":"Mighty Microbiomes · Hollow Tree","x":20,"y":45,"width":16,"length":15,"height":13,"rotation":0,"score":[{"type":"range","description":"Keystone species placed loose in this microbiome (maximum 3)","score":20}],"photos":["/static/mats/missions/fll2026future/m01.jpg"]},
+      {"key":"M02-tree","label":"M02","name":"Roots of Renewal · Grand Tree","x":44,"y":48,"width":26,"length":25,"height":35,"rotation":0,"score":[{"type":"range","description":"Resources in the grand tree base","score":5},{"type":"range","description":"Resources cycled into the canopy chamber (maximum 15)","score":10}],"photos":["/static/mats/missions/fll2026future/m02.jpg"]},
+      {"key":"M03-waterfall","label":"M03","name":"Cave Waterfall","x":81,"y":48,"width":14,"length":16,"height":15,"rotation":0,"score":[{"type":"range","description":"Keystone species cycled through the waterfall counter (maximum 50)","score":5}],"photos":["/static/mats/missions/fll2026future/m03.jpg"]},
+      {"key":"M04-nest","label":"M04","name":"Rainforest Awakening","x":20,"y":60,"width":18,"length":13,"height":25,"rotation":0,"score":[{"type":"binary","description":"All keystone species released from the nest","score":30},{"type":"binary","description":"All resources released from the hollow tree","score":20}],"photos":["/static/mats/missions/fll2026future/m04.jpg"]},
+      {"key":"M05-haven","label":"M05","name":"Central Haven · cooperative mission","x":108,"y":47,"width":12,"length":22,"height":0,"rotation":0,"score":[{"type":"range","description":"Keystone species or resources completely in the shared central haven","score":5}],"photos":["/static/mats/missions/fll2026future/m05.jpg"]},
+      {"key":"LEVEL-hive","label":"+","name":"Invasive Attack · Level Up","x":0,"y":49,"width":12,"length":18,"height":10,"rotation":0,"score":[{"type":"range","description":"Invasive species delivered to the containment zone","score":10},{"type":"range","description":"Optional invasive species added before the match (maximum 5)","score":20}],"photos":["/static/mats/missions/fll2026future/m06.jpg"]}
+    ]
+  },
+  "fll2025": {
+    "guide": "https://firstinspires.blob.core.windows.net/fll/challenge/2025-26/fll-challenge-unearthed-rgr.pdf",
+    "areas": [
+      {
+        "key": "EI-0",
+        "label": "EI",
+        "name": "Equipment Inspection",
+        "x": 5.0,
+        "y": 0.4,
+        "width": 8.0,
+        "length": 8.0,
+        "height": 1.0,
+        "rotation": 0,
+        "score": [],
+        "photos": []
+      },
+      {
+        "key": "EI-1",
+        "label": "EI",
+        "name": "Equipment Inspection",
+        "x": 223.2,
+        "y": 0.4,
+        "width": 8.0,
+        "length": 8.0,
+        "height": 1.0,
+        "rotation": 0,
+        "score": [],
+        "photos": []
+      },
+      {
+        "key": "M01-0",
+        "label": "M01",
+        "name": "Surface Brushing",
+        "x": 20.3,
+        "y": 66.53999999999999,
+        "width": 7.2,
+        "length": 11.3,
+        "height": 5.5,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "range",
+            "description": "Soil deposits are completely cleared, touching the mat",
+            "score": 10,
+            "min": 0,
+            "max": 2
+          },
+          {
+            "type": "binary",
+            "description": "Archaeologist's brush is not touching the dig site",
+            "score": 10
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m01.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m01.glb",
+          "rotation": -90,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M02-0",
+        "label": "M02",
+        "name": "Map Reveal",
+        "x": 26.8,
+        "y": 90.4,
+        "width": 18.6,
+        "length": 15.2,
+        "height": 2.5,
+        "rotation": -45,
+        "score": [
+          {
+            "type": "range",
+            "description": "Topsoil sections completely cleared",
+            "score": 10,
+            "min": 0,
+            "max": 3
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m02.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m02.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M03-0",
+        "label": "M03",
+        "name": "Mineshaft Explorer",
+        "x": 74.2,
+        "y": 99.0,
+        "width": 18.9,
+        "length": 6.0,
+        "height": 11.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2025/m03.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m03.glb",
+          "rotation": 180,
+          "scale": 1.0,
+          "offset": [
+            0.6,
+            12.8,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M03-1",
+        "label": "M03",
+        "name": "Mineshaft Explorer",
+        "x": 148.3,
+        "y": 106.2,
+        "width": 6.4,
+        "length": 6.5,
+        "height": 14.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2025/m03.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m03.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            0.6,
+            14.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M04-0",
+        "label": "M04",
+        "name": "Careful Recovery",
+        "x": 74.2,
+        "y": 105.5,
+        "width": 18.9,
+        "length": 7.2,
+        "height": 1.0,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "binary",
+            "description": "Precious artifact is not touching the mine",
+            "score": 30
+          },
+          {
+            "type": "binary",
+            "description": "Both support structures are standing",
+            "score": 10
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m04.jpg"
+        ]
+      },
+      {
+        "key": "M05-0",
+        "label": "M05",
+        "name": "Who Lived Here?",
+        "x": 168.9,
+        "y": 103.4,
+        "width": 18.5,
+        "length": 8.1,
+        "height": 7.0,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "binary",
+            "description": "Structure floor is completely upright",
+            "score": 30
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m05.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m05.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            -2.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M06-0",
+        "label": "M06",
+        "name": "Forge",
+        "x": 188.4,
+        "y": 97.9,
+        "width": 18.8,
+        "length": 17.4,
+        "height": 9.5,
+        "rotation": 45,
+        "score": [
+          {
+            "type": "range",
+            "description": "Ore blocks are not touching the forge",
+            "score": 10,
+            "min": 0,
+            "max": 3
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m06.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m06.glb",
+          "rotation": -90,
+          "scale": 1.0,
+          "offset": [
+            3.2,
+            0.4,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M07-0",
+        "label": "M07",
+        "name": "Heavy Lifting",
+        "x": 208.2,
+        "y": 104.2,
+        "width": 6.6,
+        "length": 6.6,
+        "height": 9.0,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "binary",
+            "description": "Millstone is no longer touching its base",
+            "score": 30
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m07.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m07.glb",
+          "rotation": 45,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M08-0",
+        "label": "M08",
+        "name": "Silo",
+        "x": 202.3,
+        "y": 63.4,
+        "width": 13.1,
+        "length": 6.4,
+        "height": 18.0,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "range",
+            "description": "Preserved pieces are outside the silo",
+            "score": 10,
+            "min": 0,
+            "max": 3
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m08.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m08.glb",
+          "rotation": 180,
+          "scale": 1.0,
+          "offset": [
+            -0.6,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M09-0",
+        "label": "M09",
+        "name": "What's on Sale?",
+        "x": 158.6,
+        "y": 52.8,
+        "width": 10.8,
+        "length": 17.2,
+        "height": 11.5,
+        "rotation": -45,
+        "score": [
+          {
+            "type": "binary",
+            "description": "Roof is completely raised",
+            "score": 20
+          },
+          {
+            "type": "binary",
+            "description": "Market wares are raised",
+            "score": 10
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m09.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m09.glb",
+          "rotation": 180,
+          "scale": 1.0,
+          "offset": [
+            2.6,
+            -1.8,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M10-0",
+        "label": "M10",
+        "name": "Tip the Scales",
+        "x": 137.0,
+        "y": 52.5,
+        "width": 9.8,
+        "length": 12.1,
+        "height": 8.0,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "binary",
+            "description": "Scale is tipped and touching the mat",
+            "score": 20
+          },
+          {
+            "type": "binary",
+            "description": "Scale pan is completely removed",
+            "score": 10
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m10.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m10.glb",
+          "rotation": 90,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            1.2,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M11-0",
+        "label": "M11",
+        "name": "Angler Artifacts",
+        "x": 121.8,
+        "y": 7.2,
+        "width": 22.4,
+        "length": 10.2,
+        "height": 13.5,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "binary",
+            "description": "Artifacts are raised above the ground layer",
+            "score": 20
+          },
+          {
+            "type": "binary",
+            "description": "BONUS: The crane flag is at least partly lowered",
+            "score": 10,
+            "requires": "M11a"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m11.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m11.glb",
+          "rotation": 180,
+          "scale": 1.0,
+          "offset": [
+            -1.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M12-0",
+        "label": "M12",
+        "name": "Salvage Operation",
+        "x": 97.3,
+        "y": 6.3,
+        "width": 12.1,
+        "length": 9.8,
+        "height": 7.5,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "binary",
+            "description": "Sand is completely cleared",
+            "score": 20
+          },
+          {
+            "type": "binary",
+            "description": "Ship is completely raised",
+            "score": 10
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m12.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m12.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            -4.8,
+            1.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M13-0",
+        "label": "M13",
+        "name": "Statue Rebuild",
+        "x": 96.5,
+        "y": 67.2,
+        "width": 4.3,
+        "length": 9.8,
+        "height": 12.5,
+        "rotation": 45,
+        "score": [
+          {
+            "type": "binary",
+            "description": "Statue is completely raised",
+            "score": 30
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m13.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m13.glb",
+          "rotation": 90,
+          "scale": 1.0,
+          "offset": [
+            1.0,
+            -5.3,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M14-0",
+        "label": "M14",
+        "name": "Forum",
+        "x": 72.8,
+        "y": 57.2,
+        "width": 24.0,
+        "length": 6.0,
+        "height": 0.5,
+        "rotation": 0,
+        "score": [
+          {
+            "type": "range",
+            "description": "Artifacts touching the mat and at least partly in the forum (Artifacts: Brush, Topsoil, Precious Artifact, Opposing Team's Minecart, Ore with Fossilized Artifact, Millstone, & Scale Pan)",
+            "score": 5,
+            "min": 0,
+            "max": 7
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2025/m14.jpg"
+        ]
+      },
+      {
+        "key": "M15-0",
+        "label": "M15",
+        "name": "Site Marking",
+        "x": 56.2,
+        "y": 80.3,
+        "width": 3.7,
+        "length": 2.9,
+        "height": 2.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2025/m15.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m15.glb",
+          "rotation": 45,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M15-1",
+        "label": "M15",
+        "name": "Site Marking",
+        "x": 137.7,
+        "y": 105.7,
+        "width": 4.3,
+        "length": 3.5,
+        "height": 2.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2025/m15.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m15.glb",
+          "rotation": 45,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M15-2",
+        "label": "M15",
+        "name": "Site Marking",
+        "x": 101.5,
+        "y": 6.3,
+        "width": 4.0,
+        "length": 3.2,
+        "height": 2.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2025/m15.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2025/m15.glb",
+          "rotation": 45,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "PT-0",
+        "label": "PT",
+        "name": "Precision",
+        "x": 5.0,
+        "y": 104.0,
+        "width": 8.0,
+        "length": 8.0,
+        "height": 1.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [],
+        "model": {
+          "path": "/static/mats/models/fll2025/pt.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "OBS-0",
+        "label": "OBS",
+        "name": "Obstacles",
+        "x": 65.1,
+        "y": 62.6,
+        "width": 9.7,
+        "length": 3.3,
+        "height": 0.0,
+        "rotation": -22,
+        "score": [],
+        "photos": [],
+        "model": {
+          "path": "/static/mats/models/fll2025/obs2.glb",
+          "rotation": -90,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            -0.4,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "OBS-1",
+        "label": "OBS",
+        "name": "Obstacles",
+        "x": 77.3,
+        "y": 51.5,
+        "width": 16.2,
+        "length": 3.4,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [],
+        "model": {
+          "path": "/static/mats/models/fll2025/obs1.glb",
+          "rotation": 90,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            -0.4,
+            0.0
+          ]
+        }
+      }
+    ]
+  },
+  "fll2026founders": {
+    "guide": "https://firstinspires.blob.core.windows.net/fll/challenge/2026-27/fll-challenge-bioglow-rgr.pdf",
+    "areas": [
+      {
+        "key": "EI-0",
+        "label": "EI",
+        "name": "Equipment Inspection",
+        "x": 5.0,
+        "y": 0.4,
+        "width": 8.0,
+        "length": 8.0,
+        "height": 1.0,
+        "rotation": 0,
+        "score": [],
+        "photos": []
+      },
+      {
+        "key": "EI-1",
+        "label": "EI",
+        "name": "Equipment Inspection",
+        "x": 223.2,
+        "y": 0.4,
+        "width": 8.0,
+        "length": 8.0,
+        "height": 1.0,
+        "rotation": 0,
+        "score": [],
+        "photos": []
+      },
+      {
+        "key": "M01-0",
+        "label": "M01",
+        "name": "Drone Survey",
+        "x": 130.1,
+        "y": 2.5,
+        "width": 6.4,
+        "length": 6.4,
+        "height": 0.2,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m01.jpg"
+        ]
+      },
+      {
+        "key": "M01-1",
+        "label": "M01",
+        "name": "Drone Survey",
+        "x": 79.0,
+        "y": 4.0,
+        "width": 3.6,
+        "length": 3.6,
+        "height": 0.2,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m01.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m01.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            26.5,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M01-2",
+        "label": "M01",
+        "name": "Drone Survey",
+        "x": 117.4,
+        "y": 23.4,
+        "width": 7.4,
+        "length": 9.7,
+        "height": 0.0,
+        "rotation": 60,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m01.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m01_lidar.glb",
+          "rotation": 90,
+          "scale": 1.0,
+          "offset": [
+            -2.0,
+            -1.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M02-0",
+        "label": "M02",
+        "name": "Exploding Seeds",
+        "x": 77.7,
+        "y": 53.9,
+        "width": 5.6,
+        "length": 5.8,
+        "height": 0.0,
+        "rotation": 45,
+        "score": [
+          {
+            "description": "Seeds no longer touching the stalk",
+            "max": 3,
+            "min": 0,
+            "score": 10,
+            "type": "range"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m02.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m02.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            1.0,
+            1.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M03-0",
+        "label": "M03",
+        "name": "Flip the Rock",
+        "x": 19.3,
+        "y": 62.6,
+        "width": 13.7,
+        "length": 6.5,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [
+          {
+            "description": "The research flag is down",
+            "score": 20,
+            "type": "binary"
+          },
+          {
+            "description": "Bonus: and the rock has been returned to its original starting position",
+            "requires": "M03a",
+            "score": 10,
+            "type": "binary"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m03.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m03.glb",
+          "rotation": 180,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.5,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M04-0",
+        "label": "M04",
+        "name": "Lucky Leaves",
+        "x": 23.5,
+        "y": 95.5,
+        "width": 4.9,
+        "length": 4.9,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m04.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m04_leaf.glb",
+          "rotation": -90,
+          "scale": 1.0,
+          "offset": [
+            -1.0,
+            0.1,
+            1.3
+          ]
+        }
+      },
+      {
+        "key": "M04-1",
+        "label": "M04",
+        "name": "Lucky Leaves",
+        "x": 25.0,
+        "y": 103.7,
+        "width": 4.9,
+        "length": 4.9,
+        "height": 0.0,
+        "rotation": 45,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m04.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m04.glb",
+          "rotation": -90,
+          "scale": 1.0,
+          "offset": [
+            -0.4,
+            0.1,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M04-2",
+        "label": "M04",
+        "name": "Lucky Leaves",
+        "x": 31.8,
+        "y": 103.9,
+        "width": 4.9,
+        "length": 4.9,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m04.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m04_leaf.glb",
+          "rotation": 180,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            1.0,
+            1.3
+          ]
+        }
+      },
+      {
+        "key": "M05-0",
+        "label": "M05",
+        "name": "Reaching Roots",
+        "x": 56.4,
+        "y": 104.6,
+        "width": 4.1,
+        "length": 9.1,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [
+          {
+            "description": "The plant root is: (1) Partially extended OR (2) Completely extended",
+            "scores": [
+              0,
+              10,
+              20
+            ],
+            "type": "range"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m05.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m05.glb",
+          "rotation": -90,
+          "scale": 1.0,
+          "offset": [
+            -1.5,
+            3.5,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M06-0",
+        "label": "M06",
+        "name": "Leafcutter Frenzy",
+        "x": 163.7,
+        "y": 106.1,
+        "width": 7.1,
+        "length": 10.2,
+        "height": 0.0,
+        "rotation": 45,
+        "score": [
+          {
+            "description": "The ant is touching the nest, and the leaf fragments are contained within the nest (per fragment)",
+            "max": 3,
+            "min": 0,
+            "score": 10,
+            "type": "range"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m06.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m06.glb",
+          "rotation": 90,
+          "scale": 1.0,
+          "offset": [
+            2.8,
+            -1.8,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M07-0",
+        "label": "M07",
+        "name": "Humongous Fungus",
+        "x": 174.9,
+        "y": 104.0,
+        "width": 5.0,
+        "length": 3.3,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [
+          {
+            "description": "The mycelium is completely extended",
+            "score": 20,
+            "type": "binary"
+          },
+          {
+            "description": "Bonus: connection formed between extended mycelium and opposing teams extended plant root",
+            "max": 2,
+            "min": 0,
+            "score": 10,
+            "type": "range"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m07.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m07.glb",
+          "rotation": 45,
+          "scale": 1.0,
+          "offset": [
+            0.8,
+            -3.2,
+            1.4
+          ]
+        }
+      },
+      {
+        "key": "M08-0",
+        "label": "M08",
+        "name": "Tangled",
+        "x": 68.6,
+        "y": 100.0,
+        "width": 11.8,
+        "length": 12.5,
+        "height": 0.2,
+        "rotation": 0,
+        "score": [
+          {
+            "description": "The vine is touching the mat",
+            "score": 30,
+            "type": "binary"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m08.jpg"
+        ]
+      },
+      {
+        "key": "M09-0",
+        "label": "M09",
+        "name": "Research Platform",
+        "x": 81.5,
+        "y": 100.0,
+        "width": 2.2,
+        "length": 12.5,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [
+          {
+            "description": "The research platform is raised",
+            "score": 10,
+            "type": "binary"
+          },
+          {
+            "description": "The camera trap is deployed",
+            "score": 10,
+            "type": "binary"
+          },
+          {
+            "description": "The seed is no longer touching the tree",
+            "score": 10,
+            "type": "binary"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m09.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m09.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            -6.0,
+            -3.5,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M10-0",
+        "label": "M10",
+        "name": "Fragile Microhabitats",
+        "x": 119.1,
+        "y": 72.1,
+        "width": 4.0,
+        "length": 4.5,
+        "height": 0.0,
+        "rotation": 45,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m10.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m10_spider.glb",
+          "rotation": 90,
+          "scale": 1.0,
+          "offset": [
+            0.2,
+            3.6,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M10-1",
+        "label": "M10",
+        "name": "Fragile Microhabitats",
+        "x": 90.1,
+        "y": 104.0,
+        "width": 4.0,
+        "length": 4.6,
+        "height": 0.0,
+        "rotation": 30,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m10.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m10_snail.glb",
+          "rotation": -90,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            -2.2,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M11-0",
+        "label": "M11",
+        "name": "Window to the Past",
+        "x": 153.2,
+        "y": 59.3,
+        "width": 7.4,
+        "length": 8.1,
+        "height": 0.0,
+        "rotation": 45,
+        "score": [
+          {
+            "description": "The root cover is down, touching the mat",
+            "score": 20,
+            "type": "binary"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m11.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m11.glb",
+          "rotation": 90,
+          "scale": 1.0,
+          "offset": [
+            2.4,
+            -1.9,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M12-0",
+        "label": "M12",
+        "name": "Forest Elder",
+        "x": 208.9,
+        "y": 72.6,
+        "width": 6.4,
+        "length": 6.4,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m12.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m12.glb",
+          "rotation": 180,
+          "scale": 1.0,
+          "offset": [
+            -4.5,
+            -3.5,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M12-1",
+        "label": "M12",
+        "name": "Forest Elder",
+        "x": 210.7,
+        "y": 51.5,
+        "width": 2.6,
+        "length": 6.2,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m12.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m12_cane.glb",
+          "rotation": 180,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.6,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M13-0",
+        "label": "M13",
+        "name": "Keystone Species",
+        "x": 113.7,
+        "y": 55.8,
+        "width": 8.8,
+        "length": 13.8,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [
+          {
+            "description": "Your team's keystone species is on the restoration platform, and the young trees are raised",
+            "score": 30,
+            "type": "binary"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m13.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m13.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M14-0",
+        "label": "M14",
+        "name": "Seeds of Renewal",
+        "x": 141.7,
+        "y": 2.5,
+        "width": 8.8,
+        "length": 13.8,
+        "height": 0.0,
+        "rotation": 0,
+        "score": [
+          {
+            "description": "Seeds are contained within the replantation station",
+            "max": 4,
+            "min": 0,
+            "score": 5,
+            "type": "range"
+          },
+          {
+            "description": "Bonus: and are touching the mat",
+            "max": 4,
+            "min": 0,
+            "score": 5,
+            "type": "range"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m14.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m14.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "M15-0",
+        "label": "M15",
+        "name": "Biocentric Architecture",
+        "x": 199.0,
+        "y": 101.6,
+        "width": 8.8,
+        "length": 13.8,
+        "height": 0.0,
+        "rotation": 45,
+        "score": [
+          {
+            "description": "The nesting canopy is raised",
+            "score": 10,
+            "type": "binary"
+          },
+          {
+            "description": "The garden skylight is completely in",
+            "score": 10,
+            "type": "binary"
+          },
+          {
+            "description": "The compost hatch is completely opened, touching the mat",
+            "score": 10,
+            "type": "binary"
+          },
+          {
+            "description": "Environmental Bonus: completed greatest ecological need for the dock the model is located",
+            "score": 10,
+            "type": "binary"
+          }
+        ],
+        "photos": [
+          "/static/mats/missions/fll2026founders/m15.jpg"
+        ],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/m15.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            -0.7,
+            1.2,
+            0.0
+          ]
+        }
+      },
+      {
+        "key": "PT-0",
+        "label": "PT",
+        "name": "Precision",
+        "x": 5.0,
+        "y": 104.0,
+        "width": 8.0,
+        "length": 8.0,
+        "height": 1.0,
+        "rotation": 0,
+        "score": [],
+        "photos": [],
+        "model": {
+          "path": "/static/mats/models/fll2026founders/pt.glb",
+          "rotation": 0,
+          "scale": 1.0,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      }
+    ]
+  }
+}

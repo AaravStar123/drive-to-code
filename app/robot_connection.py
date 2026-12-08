@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -505,8 +506,12 @@ class HubConnection:
 def receiver_source(settings) -> bytes:
     """hub/receiver.py with your configured drive ports filled in."""
     hub_cfg = settings.section("hub")
+    source = RECEIVER_PATH.read_text(encoding="utf8")
+    version = re.search(r"^PROTO\s*=\s*(\d+)", source, re.M)
+    if version is None or int(version.group(1)) != P.PROTOCOL_VERSION:
+        raise HubError("The app files were updated while this desktop server was running. Restart the desktop app, or use the latest hosted app, before reconnecting.")
     lines = []
-    for line in RECEIVER_PATH.read_text(encoding="utf8").split("\n"):
+    for line in source.split("\n"):
         if "# @left_port" in line:
             line = f"LEFT = port.{hub_cfg['left_port']}    # @left_port"
         elif "# @right_port" in line:
@@ -522,8 +527,12 @@ def receiver_source(settings) -> bytes:
             att = settings.section("attachments")
             signs = [-1 if att.get(f'att{i}_inverted', False) else 1 for i in (1, 2)]
             line = f"ATT_SIGN = {signs}   # @att_signs"
+        elif "# @runtime_embedded" in line:
+            line = "RUNTIME_EMBEDDED = True  # @runtime_embedded"
         lines.append(line)
-    return "\n".join(lines).encode("utf8")
+    from .code_generator import _MOTION, _STARTUP, _configured_ports, _robot_block
+    runtime = _robot_block(settings, _configured_ports(settings)) + _MOTION + _STARTUP
+    return (runtime + "\n" + "\n".join(lines)).encode("utf8")
 
 
 # --------------------------------------------------------------------------
@@ -543,6 +552,11 @@ class ReceiverClient:
         self.ready_error = ""
         self.on_telemetry: Callable[[P.Telemetry], None] = lambda t: None
         self.on_event: Callable[[str], None] = lambda s: None
+        self.on_run_state: Callable[[P.RunState], None] = lambda s: None
+        self.route_active = False
+        self.run_id = 0
+        self._route_generation = 0
+        self._route_guard = ContextVar("route_write_guard", default=None)
         self._acks: dict[tuple, asyncio.Future] = {}
         self._telemetry_waiters: dict[asyncio.Future, int] = {}
         self.connected = False
@@ -583,6 +597,9 @@ class ReceiverClient:
                     fut.set_result(True)
             elif isinstance(msg, P.HubError):
                 self._notify(self.on_event, f"Hub: {msg.text}")
+            elif isinstance(msg, P.RunState) and msg.run_id == self.run_id:
+                self.route_active = msg.phase in ("loading", "running", "returning")
+                self._notify(self.on_run_state, msg)
 
     @staticmethod
     def _notify(callback, value):
@@ -592,6 +609,8 @@ class ReceiverClient:
             log.exception("receiver observer failed")
 
     def _reset_receiver_state(self, reason="receiver stopped"):
+        self.route_active = False
+        self._route_generation += 1
         self.ready.clear()
         self.ready_error = ""
         self.telemetry_received.clear()
@@ -631,6 +650,7 @@ class ReceiverClient:
         await self._send_text(P.cmd_drive(self._next(), left, right, accel))
 
     async def stop(self, wait: bool = False) -> bool:
+        self._route_generation += 1
         s = self._next()
         if wait:
             return await self._send_wait(P.cmd_stop(s), s, "S", 1.0)
@@ -682,6 +702,58 @@ class ReceiverClient:
     def telemetry_age(self) -> float:
         return time.monotonic() - self.last_telemetry if self.last_telemetry else 1e9
 
+    def invalidate_pending_program(self):
+        self._route_generation += 1
+
+    async def run_route(self, commands):
+        if not self.connected or not getattr(self, "receiver_active", True):
+            raise HubError("receiver is not ready")
+        generation = self._route_generation
+        self.run_id = self.run_id % 1000000000 + 1
+        run_id = self.run_id
+
+        def guard():
+            if generation != self._route_generation or not self.connected or run_id != self.run_id:
+                raise HubError("route start cancelled by stop or disconnect")
+
+        token = self._route_guard.set(guard)
+        try:
+            guard()
+            self.route_active = True
+            seq = self._next()
+            if not await self._send_wait(f"B {seq} {run_id} {len(commands)}\n", seq, "B", 2):
+                raise HubError("receiver did not accept the route")
+            limit = min(960, getattr(getattr(getattr(self, "hub", None), "info", None), "max_message_size", 963) - 3)
+            index = 0
+            while index < len(commands):
+                guard()
+                lines = []
+                while index < len(commands) and len(lines) < 8:
+                    seq = self._next()
+                    values = " ".join(str(int(v)) if float(v).is_integer() else repr(float(v)) for v in commands[index])
+                    line = f"Q {seq} {run_id} {index} {values}\n"
+                    if len(line.encode()) > min(256, limit):
+                        raise HubError("replay command exceeds the receiver line limit")
+                    if lines and len("".join(lines)) + len(line) > limit:
+                        break
+                    lines.append(line); index += 1
+                # The last ACK proves every preceding row in this ordered batch
+                # was validated and stored. No program slot or BLE link changes.
+                last_seq = int(lines[-1].split()[1])
+                if not await self._send_wait("".join(lines), last_seq, "Q", 2):
+                    raise HubError("receiver did not confirm the replay data")
+            guard()
+            seq = self._next()
+            if not await self._send_wait(f"R {seq} {run_id}\n", seq, "R", 2):
+                raise HubError("receiver did not confirm route start")
+            return run_id
+        except BaseException:
+            if run_id == self.run_id:
+                self.route_active = False
+            raise
+        finally:
+            self._route_guard.reset(token)
+
 
 class RealRobot(ReceiverClient):
     """The physical hub over BLE (or experimental USB serial)."""
@@ -700,10 +772,13 @@ class RealRobot(ReceiverClient):
         self._lifecycle_lock = asyncio.Lock()
         self._program_slot = None
         self.expected_hub_name = None
+        self.program_done = asyncio.Event()
+        self._external_running = False
 
     def invalidate_pending_program(self):
         """Synchronous admission barrier, called before scheduling any STOP task."""
         self._program_generation += 1
+        super().invalidate_pending_program()
 
     def _check_program(self, generation):
         if generation != self._program_generation or not self.connected:
@@ -722,6 +797,9 @@ class RealRobot(ReceiverClient):
         self.receiver_active = False
         self._reset_receiver_state()
         self._notify(self.on_event, "Hub program stopped")
+        if self._external_running:
+            self._external_running = False
+            self.program_done.set()
 
     def _lost(self):
         self.connected = False
@@ -734,7 +812,11 @@ class RealRobot(ReceiverClient):
     async def _send_text(self, text: str):
         if not self.connected:
             raise HubError("robot not connected")
-        await self.hub.send_tunnel(text.encode("ascii"))
+        guard = self._route_guard.get()
+        if guard is None:
+            await self.hub.send_tunnel(text.encode("ascii"))
+        else:
+            await self.hub.send(L.tunnel_message(text.encode("ascii")), guard=guard)
 
     async def connect(self, progress=lambda msg: None):
         try:
@@ -746,6 +828,7 @@ class RealRobot(ReceiverClient):
 
     async def _connect(self, progress):
         hub_cfg = self.settings.section("hub")
+        prepared_source = receiver_source(self.settings) if hub_cfg["upload_receiver_on_connect"] else None
         progress("Connecting over Bluetooth...")
         await self.hub.connect(hub_cfg["battery_interval_ms"])
         self.hub_name = self.hub.hub_name
@@ -767,7 +850,7 @@ class RealRobot(ReceiverClient):
                          "Checking receiver upload/start; controls remain disabled.")
             self._check_program(generation)
             progress(f"Uploading receiver to slot {slot}...")
-            await self.hub.upload(receiver_source(self.settings), slot)
+            await self.hub.upload(prepared_source, slot)
             self._check_program(generation)
         progress(f"Starting receiver in slot {slot}...")
         self._reset_receiver_state()
@@ -785,6 +868,8 @@ class RealRobot(ReceiverClient):
                             "the tunnel API may be unavailable on this firmware.") from None
         self._check_program(generation)
         if self.ready_error:
+            if getattr(self, "ready_proto", 0) > P.PROTOCOL_VERSION:
+                raise HubError(f"This app is older than the receiver (hub protocol {self.ready_proto}, app protocol {P.PROTOCOL_VERSION}). Reload the hosted app or restart the desktop app; repeated uploads from the old app cannot fix this mismatch.")
             raise HubError(f"{self.ready_error}: the hub runs receiver protocol {getattr(self, 'ready_proto', '?')}, "
                            f"this app needs {P.PROTOCOL_VERSION}. Enable 'upload receiver on connect' or run "
                            "the upload_receiver script, then reconnect.")
@@ -825,8 +910,11 @@ class RealRobot(ReceiverClient):
             if not self.receiver_active:
                 raise HubError("restart receiver before running another program")
             self._program_slot = slot
+            # A preparation STOP is intentional, not cancellation of this run.
             if not await self.stop(wait=True):
                 raise HubError("receiver STOP was not confirmed; program not started")
+            self._external_running = False
+            self.program_done.clear()
             self._check_program(generation)
             recv_slot = int(self.settings.section("hub")["receiver_slot"])
             await self.hub.stop_program(recv_slot)
@@ -835,6 +923,7 @@ class RealRobot(ReceiverClient):
             self._reset_receiver_state()
             await self.hub.upload(source, slot)
             self._check_program(generation)
+            self._external_running = True
             await self._start_program(slot, generation)
             if generation != self._program_generation:
                 await self.hub.stop_program(slot)

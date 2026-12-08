@@ -438,7 +438,8 @@ class Route:
         for m in movements:
             before = (m.distance_cm, m.right_cm)
             if m.type in STRAIGHT + ARCS and m.distance_source == "encoder":
-                m.distance_cm = round(_number(abs(m.encoder["left_delta"]) / deg_per_cm,
+                degrees = (abs(m.encoder["left_delta"]) + abs(m.encoder.get("right_delta", m.encoder["left_delta"]))) / 2 if m.type in STRAIGHT else abs(m.encoder["left_delta"])
+                m.distance_cm = round(_number(degrees / deg_per_cm,
                                               "calibrated distance"), decimals)
             if m.type in ARCS and m.right_source == "encoder":
                 m.right_cm = round(_number(abs(m.encoder["right_delta"]) / deg_per_cm,
@@ -479,6 +480,31 @@ class Route:
             return
         self._push()
         self.movements = []
+
+    def translate(self, dx: float, dy: float):
+        """Move the route's coordinate origin, including undo/redo geometry.
+
+        Distances, headings, encoder samples and movement commands are unchanged.
+        Like calibration, this is a coordinate-basis change rather than a move edit.
+        """
+        dx, dy = _number(dx, "x offset"), _number(dy, "y offset")
+        if not dx and not dy:
+            return
+
+        def shifted(snapshot):
+            data = json.loads(snapshot)
+            for movement in data["movements"]:
+                for key in ("start_xy", "end_xy"):
+                    x, y = movement[key]
+                    movement[key] = [_number(x + dx, key), _number(y + dy, key)]
+            return json.dumps(data, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+
+        current = shifted(self._snapshot())
+        undo = [shifted(snapshot) for snapshot in self._undo]
+        redo = [shifted(snapshot) for snapshot in self._redo]
+        self._restore(current)
+        self._undo, self._redo = undo, redo
+        self.rev += 1
 
     def convert_arc(self, index: int, min_turn_deg: float = 1.0):
         """Replace an arc by turn -> straight drive -> turn (same end pose, straighter path).

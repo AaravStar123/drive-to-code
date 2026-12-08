@@ -138,6 +138,9 @@ class SimulatedRobot(ReceiverClient):
     async def _send_text(self, text: str):
         if self.clock.stopped or self.thread is None or not self.thread.is_alive():
             raise RuntimeError("simulator is not running")
+        guard = self._route_guard.get()
+        if guard is not None:
+            guard()
         self.runtime.tunnel.deliver(text.encode("ascii"))
 
     def pose(self):

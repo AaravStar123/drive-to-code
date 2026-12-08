@@ -17,6 +17,37 @@ It is a local web app: a small Python program runs on your laptop and the
 interface opens in Chrome or Edge at `http://127.0.0.1:8765`. Nothing is put
 on the internet and only your own computer can connect to it.
 
+### Hosted browser version
+
+The Vercel build runs the same Python controller in a **Pyodide browser worker**.
+It needs no local Python installation or desktop server. Use Chrome or Edge and
+**Connect → Scan for hubs** to choose a SPIKE Prime hub with Web Bluetooth.
+The simulator also runs in the browser. Python previews use a separate worker
+with an execution deadline, so a long preview cannot block hub communication.
+
+Robot settings and routes stay in this browser's local storage; download routes
+to keep an independent copy. The first load downloads the Python runtime.
+`node scripts/build_web.cjs` builds `dist/`; `vercel --prod` deploys it.
+
+### Accurate playback and attachment return
+
+Receiver protocol **5** runs recorded routes inside the persistent receiver.
+Bluetooth, live telemetry and STOP remain available throughout replay; normal
+completion returns directly to manual driving. Uploaded custom Python keeps the
+Bluetooth session open and automatically restarts the receiver on completion.
+
+New recordings retain synchronized wheel, gyro and attachment samples, including
+overlapping movement. Replay uses encoder feedback and a gyro trim across the
+whole trajectory instead of inserting stops between every key transition.
+Older recordings can use their measured segment endpoints; recording again
+captures the more detailed timing needed for faithful playback.
+
+Generated programs capture each attachment's actual run-start encoder position,
+verify target arrival after braking, and return both attachments to the captured
+positions after successful completion. A STOP/E-stop interrupts motion immediately
+and does not initiate a return movement. **Reset to START** resets the saved
+position/heading reference; on a real mat, physically place the robot at START.
+
 ## Quick start for a new team
 
 Works on **Windows, macOS and Linux** with **Python 3.11 or newer** and a laptop
@@ -363,6 +394,74 @@ attachment motor** in the Attachments box (or press `U`). Then:
   new receiver automatically.
 
 ## 10. Record
+
+### Choose your FLL mat
+
+Use the **FLL mat** selector above the field to choose **UNEARTHED (2025–26)**,
+**BIOGLOW Founders Edition**, **BIOGLOW Future Edition (preview)**, or a plain
+practice field. The choice and optional **10 cm grid** are remembered in this
+browser. Maps are bundled locally and work offline; source credit is shown
+under the selector.
+
+Routes, live robot positions, and Python playback are drawn on the selected
+mat in centimeters, with the origin at the bottom-left. Future Edition uses
+its narrower 120.7 × 114.3 cm field; the full-size mats use 236.2 × 114.3 cm.
+
+The field opens in **3D**, with the published RoboVibe mission models for
+UNEARTHED and BIOGLOW Founders. Drag to orbit, scroll to zoom, or right-drag to
+pan. **2D** switches to an overhead view, **Fit view** resets the camera, and
+**Expand** gives the field more room. **Layers** controls models, mission labels,
+and table walls. Future Edition uses its photo and mission locations.
+
+Hover a model or mission marker for its name, official mission photo, and scoring
+conditions. You can also choose a mission from **Mission guide**, or click a marker
+to keep its card open. The card links to the official rulebook.
+
+Drag the yellow **START** handle to set the launch position; release to save it.
+Its arrow keys move it 1 cm (Shift + arrows: 10 cm). Repositioning is available
+while idle, and translates the existing route and its undo history to the new
+origin. The simulator and Python preview use this saved start. For a physical
+robot, place it at the matching location on your mat.
+
+Use **Robot size** for the overall **width, length, and height in centimeters**,
+including attachments. The footprint previews live in both views; **Save robot
+size** keeps the dimensions in `config.json`.
+
+### Make a recording
+
+**First recording, step by step:**
+
+1. Click **Connect** and choose the simulator or your SPIKE hub.
+2. Click **Start recording** (or press **R**). Hold still during **GETTING READY**.
+3. Wait for the large red **RECORDING** strip, then hold **W A S D** or the drive
+   pad to drive your route. Releasing a key stops that movement.
+4. Click **Stop & save recording** (or **R** again). Wait for **NOT RECORDING**
+   and the saved move count. Driving while not recording does not save moves.
+5. In **Run Python**, leave **Recorded route** selected. Choose **Run in simulator**
+   to replay the generated program here, or **Run on hub** to upload and start it
+   directly on your connected robot. No separate SPIKE app is needed.
+
+Starting again asks whether to make a **New recording** or **Continue this route**.
+A new recording downloads the previous route first, then clears the route and
+old playback. Continuing explicitly appends more moves. Preview shows one
+playback path by default; turn on **Compare route** to add the recorded reference.
+Return the physical robot to the original launch position before replaying.
+
+### Run an existing SPIKE Prime .py file
+
+Open the **Python file** tab, paste a complete SPIKE App 3 program or choose
+**Open .py**, then run it using the same buttons. **Use recorded code** makes
+an editable copy of the generated program. The **Program** selector always
+shows whether you will run the recorded route or the Python editor.
+
+The simulator shows printed output and errors beneath the run buttons, plus
+field playback for motion. It supports the app's simulated SPIKE APIs; a program
+using other hub modules may need the real hub. On the hub, the source runs as
+written, including its port assignments. After a hub run, click **Return to
+manual driving** to restart the receiver and record again.
+
+The Python draft stays in this browser tab's session. Your recorded route and
+robot settings are independent of the editor.
 
 1. Put the robot at its start position, facing the way heading 0 should be,
    and put the attachments in their starting position.

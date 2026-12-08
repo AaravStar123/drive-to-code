@@ -9,3 +9,5 @@ routes/autosave.route.json
 pytest-results.xml
 config.broken-*.json
 .venv-*/
+dist/
+.vercel/

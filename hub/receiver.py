@@ -20,7 +20,8 @@ import runloop
 import time
 from hub import port, motion_sensor
 
-PROTO = 4
+PROTO = 5
+RUNTIME_EMBEDDED = False  # @runtime_embedded (app upload embeds the shared motion engine)
 LEFT = port.F    # @left_port  (left drive motor, set from Robot setup)
 RIGHT = port.E   # @right_port (right drive motor)
 ATT = [port.C, port.D]   # @att_ports (attachment 1, attachment 2)
@@ -41,6 +42,8 @@ att_v = [0, 0]
 att_pending = [False, False]
 partial = ''
 discard_partial = False
+replay = {'id': 0, 'commands': [], 'total': 0, 'step': 0, 'loading': False,
+          'active': False, 'executing': False, 'epoch': 0, 'reason': ''}
 
 try:
     tunnel = hub.config['module_tunnel']
@@ -144,6 +147,12 @@ def stop_motors():
     st['mode'] = 0
     st['reset'] = None
     st['fault'] = not (drive_ok and att0_ok and att1_ok)
+    if replay['active'] or replay['loading']:
+        replay['active'] = replay['loading'] = False
+        replay['reason'] = replay['reason'] or 'stopped'
+        if not replay['executing']:
+            replay['commands'] = []
+            run_status('stopped')
     return not st['fault']
 
 
@@ -193,13 +202,16 @@ def apply_drive(lv, rv, acc):
         changed = (lv, rv) != (st['lv'], st['rv'])
         motor_pair.move_tank(motor_pair.PAIR_1, lv * LEFT_SIGN, rv * RIGHT_SIGN, acceleration=acc)
         st['lv'], st['rv'], st['acc'], st['mode'] = lv, rv, acc, 1
-        if changed:
+        if changed and not replay['active']:
             st['tel_now'] = True   # measured boundary at the moment motion changed
 
 
 async def handle(line, received=None, epoch=None):
     p = line.split()
     c = p[0]
+    if c in ('B', 'Q', 'R'):
+        handle_route(p, received, epoch)
+        return
     sizes = {'D': 5, 'S': 2, 'H': 2, 'G': 2, 'Z': 3, 'M': 4, 'Y': 2, 'C': 5, 'P': 5}
     if c not in sizes:
         send('E unknown %s' % c)
@@ -218,6 +230,7 @@ async def handle(line, received=None, epoch=None):
         send('E stale')
         return
     if c in ('D', 'M', 'P') and (st['reset'] is not None or st['fault'] or
+                            replay['active'] or replay['loading'] or replay['executing'] or
                             (epoch is not None and epoch != st['epoch'])):
         send('E motion blocked')
         return
@@ -267,10 +280,12 @@ async def handle(line, received=None, epoch=None):
             send('E no attachment %d' % (i + 1))
             return
         att_pending[i] = True
-        motor.run_to_relative_position(ATT[i], target * ATT_SIGN[i], v)
-        att_v[i] = v
+        error = target - here
+        command = min(v, max(12, abs(error) * 8)) * (1 if error > 0 else -1)
+        motor.run(ATT[i], int(command * ATT_SIGN[i]))
+        att_v[i] = command
         att_pending[i] = False
-        st['goto'] = [seq, i, target, time.ticks_add(now, abs(target - here) * 2000 // v + 2000)]
+        st['goto'] = [seq, i, target, time.ticks_add(now, abs(target - here) * 6000 // v + 2000), v, None]
         st['tel_now'] = True
     elif c == 'Y':
         ok = True
@@ -317,7 +332,8 @@ async def main():
                 now = time.ticks_ms()
                 if st['fault']:
                     stop_motors()
-                if moving() and time.ticks_diff(now, st['last']) > cfg['watchdog_ms']:
+                if (moving() or replay['active'] or replay['loading']) and time.ticks_diff(now, st['last']) > cfg['watchdog_ms']:
+                    replay['reason'] = 'watchdog'
                     stop_motors()
                     st['mode'] = 2
                     send('E watchdog')
@@ -334,12 +350,22 @@ async def main():
                         send('E bad %s' % e)
                 goto = st['goto']
                 if goto is not None:
-                    if abs(att_pos(goto[1]) - goto[2]) <= 2:
-                        if not stop_attachment(goto[1]):
-                            raise OSError('attachment stop failed')
-                        send('A %d P' % goto[0])
-                        st['tel_now'] = True
-                    elif time.ticks_diff(now, goto[3]) >= 0:
+                    error = goto[2] - att_pos(goto[1])
+                    if abs(error) <= 2:
+                        motor.stop(ATT[goto[1]], stop=motor.HOLD)
+                        att_v[goto[1]] = 0
+                        if goto[5] is None:
+                            goto[5] = now
+                        if time.ticks_diff(now, goto[5]) >= 80 and abs(motor.velocity(ATT[goto[1]])) < 5:
+                            st['goto'] = None
+                            send('A %d P' % goto[0])
+                            st['tel_now'] = True
+                    else:
+                        goto[5] = None
+                        command = min(goto[4], max(12, abs(error) * 8)) * (1 if error > 0 else -1)
+                        motor.run(ATT[goto[1]], int(command * ATT_SIGN[goto[1]]))
+                        att_v[goto[1]] = command
+                    if st['goto'] is not None and time.ticks_diff(now, goto[3]) >= 0:
                         stop_attachment(goto[1])
                         send('E align timeout')
                         st['tel_now'] = True
@@ -376,4 +402,164 @@ async def main():
         stop_motors()
 
 
-runloop.run(main())
+def run_status(phase, message=''):
+    message = str(message).replace('\n', ' ').replace('\r', ' ')[:160]
+    send('RUN %d %s %d %d %s' % (replay['id'], phase, replay['step'], replay['total'], message))
+
+
+def validate_step(step):
+    op = step[0]
+    sizes = {0: 6, 1: 1, 2: 7, 3: 5, 4: 4, 5: 6, 6: 4, 7: 2, 8: 7}
+    if op not in sizes or len(step) != sizes[op] or any(v != v or abs(v) > 10000000 for v in step):
+        raise ValueError('invalid route step')
+    if op == 0 and not (1 <= step[1] <= 200 and 100 <= step[2] <= 1100 and 1 <= step[3] <= 100 and 100 <= step[4] <= 10000 and 100 <= step[5] <= 1100):
+        raise ValueError('invalid route configuration')
+    if op == 2 and not (step[1] in (0, 1) and step[2] in (1, 2) and 0 <= step[3] <= 359 and 1 <= step[4] <= 1100 and 250 <= step[5] <= 60000 and step[6] in (0, 1)):
+        raise ValueError('invalid attachment startup')
+    if op == 3 and not (0 <= step[1] <= 100000 and abs(step[2]) <= 100 and step[4] in (0, 1)):
+        raise ValueError('invalid drive')
+    if op == 4 and not 0 <= step[3] <= 100:
+        raise ValueError('invalid turn')
+    if op == 5 and not (0 <= step[1] <= 100000 and 0 <= step[2] <= 100000 and abs(step[3]) <= 100):
+        raise ValueError('invalid arc')
+    if op == 6 and not (step[1] in (0, 1, 2) and abs(step[2]) <= 1000000 and 0 < step[3] <= 100):
+        raise ValueError('invalid attachment')
+    if op == 7 and not 0 <= step[1] <= 2000:
+        raise ValueError('invalid pause')
+    if op == 8 and not (0 <= step[1] <= 600000 and all(abs(v) <= 1000000 for v in (step[2], step[3], step[5], step[6]))):
+        raise ValueError('invalid replay sample')
+
+
+def handle_route(parts, received, epoch):
+    if not RUNTIME_EMBEDDED:
+        raise ValueError('upload the receiver using the app to enable replay')
+    now = time.ticks_ms()
+    if received is not None and time.ticks_diff(now, received) > cfg['watchdog_ms']:
+        raise ValueError('stale route command')
+    if epoch is not None and epoch != st['epoch']:
+        raise ValueError('route cancelled by STOP')
+    command, seq, run_id = parts[0], int(parts[1]), int(parts[2])
+    if command == 'B':
+        if len(parts) != 4 or replay['executing'] or st['fault'] or st['reset'] is not None:
+            raise ValueError('receiver is busy')
+        count = int(parts[3])
+        if not 1 <= run_id <= 1000000000 or not 1 <= count <= 4096:
+            raise ValueError('route buffer limit')
+        if not stop_motors():
+            raise OSError('STOP failed')
+        replay.update({'id': run_id, 'commands': [], 'total': count, 'step': 0, 'loading': True, 'reason': ''})
+        run_status('loading')
+    elif run_id != replay['id'] or not replay['loading']:
+        raise ValueError('unexpected run id')
+    elif command == 'Q':
+        index = int(parts[3])
+        if index != len(replay['commands']) or index >= replay['total']:
+            raise ValueError('route chunk out of order')
+        values = tuple(float(v) if any(c in v for c in '.eE') else int(v) for v in parts[4:])
+        validate_step(values)
+        replay['commands'].append(values)
+    elif command == 'R':
+        if len(parts) != 3 or len(replay['commands']) != replay['total']:
+            raise ValueError('incomplete route')
+        if replay['commands'][0][0] != 0:
+            raise ValueError('route configuration missing')
+        times = [step[1] for step in replay['commands'] if step[0] == 8]
+        if any(b <= a for a, b in zip(times, times[1:])):
+            raise ValueError('unordered replay samples')
+        replay['loading'] = False
+        replay['active'] = True
+        replay['epoch'] = st['epoch']
+    st['seq'], st['last'] = seq, now
+    send('A %d %s' % (seq, command))
+
+
+def motion_guard():
+    if (not replay['active'] or replay['epoch'] != st['epoch'] or st['fault'] or
+            time.ticks_diff(time.ticks_ms(), st['last']) > cfg['watchdog_ms']):
+        raise RuntimeError('replay stopped')
+
+
+def motion_attachment(p, velocity):
+    if p in ATT:
+        i = ATT.index(p)
+        att_v[i] = velocity * ATT_SIGN[i]
+
+
+def tank(left, right):
+    motion_guard()
+    peak = max(abs(left), abs(right), cfg['max_dps'])
+    factor = cfg['max_dps'] / peak if peak else 0
+    apply_drive(int(left * factor), int(right * factor), ACCEL)
+
+
+def stop_wheels():
+    if not stop_drive():
+        raise OSError('drive stop failed')
+    st['mode'] = 0
+
+
+async def route_service():
+    global DEG_PER_CM, MAX_DEG, MAX_DRIVE_PCT, ACCEL, ATT_MAX_DEG
+    while True:
+        if not replay['active']:
+            await runloop.sleep_ms(10)
+            continue
+        replay['executing'] = True
+        phase, failure = 'finished', ''
+        try:
+            capture_attachments()
+            steps = replay['commands']
+            index = 0
+            while index < len(steps):
+                motion_guard()
+                step = steps[index]
+                op = step[0]
+                replay['step'] = index + 1
+                run_status('running')
+                ok = True
+                if op == 0:
+                    DEG_PER_CM, MAX_DEG, MAX_DRIVE_PCT, ACCEL, ATT_MAX_DEG = step[1:]
+                elif op == 1:
+                    await reset_gyro()
+                    st['turns'], st['yaw_prev'] = 0, None
+                elif op == 2:
+                    await attachment_startup(ATT[int(step[1])], 'zero' if step[2] == 1 else 'absolute', step[3], step[4], step[5], bool(step[6]))
+                elif op == 3:
+                    ok = await drive(step[1], step[2], step[3], bool(step[4]))
+                elif op == 4:
+                    ok = await turn(step[1], step[2], step[3])
+                elif op == 5:
+                    ok = await arc(step[1], step[2], step[3], step[4], step[5])
+                elif op == 6:
+                    i = int(step[1])
+                    ok = await attachments_together(step[2], step[3]) if i == 2 else await attachment(ATT[i], ATT_SIGN[i], step[2], step[3])
+                elif op == 7:
+                    await motion_sleep(step[1])
+                elif op == 8:
+                    points = []
+                    while index < len(steps) and steps[index][0] == 8:
+                        points.append(steps[index]); index += 1
+                    index -= 1
+                    ok = await replay_trace(points, offset=1)
+                if ok is False:
+                    raise RuntimeError('movement did not reach its target')
+                index += 1
+            run_status('returning')
+            await return_attachments()
+        except Exception as exc:
+            phase = 'stopped' if not replay['active'] or replay['epoch'] != st['epoch'] else 'error'
+            failure = replay['reason'] or str(exc)
+        finally:
+            drive_ok = stop_drive()
+            att0_ok, att1_ok = stop_attachment(0), stop_attachment(1)
+            st['fault'] = not (drive_ok and att0_ok and att1_ok)
+            replay['active'] = replay['executing'] = replay['loading'] = False
+            replay['commands'] = []
+            st['mode'] = 0
+            if st['fault']:
+                phase, failure = 'error', 'motor stop not confirmed'
+            run_status(phase, failure)
+            st['tel_now'] = True
+
+
+runloop.run(main(), route_service())
