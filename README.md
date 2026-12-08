@@ -397,11 +397,11 @@ attachment motor** in the Attachments box (or press `U`). Then:
 
 ### Choose your FLL mat
 
-Use the **FLL mat** selector above the field to choose **UNEARTHED (2025–26)**,
-**BIOGLOW Founders Edition**, **BIOGLOW Future Edition (preview)**, or a plain
-practice field. The choice and optional **10 cm grid** are remembered in this
-browser. Maps are bundled locally and work offline; source credit is shown
-under the selector.
+The field defaults to **BIOGLOW Founders Edition**. Use the **FLL mat** selector
+above the field to choose **BIOGLOW Future Edition (preview)**,
+**UNEARTHED (2025–26)**, or a plain practice field. The choice and optional
+**10 cm grid** are remembered in this browser. Maps are bundled locally and
+work offline; source credit is shown under the selector.
 
 Routes, live robot positions, and Python playback are drawn on the selected
 mat in centimeters, with the origin at the bottom-left. Future Edition uses

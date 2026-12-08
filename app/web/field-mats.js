@@ -7,12 +7,12 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const STORAGE_KEY = "drive-recorder.field-view.v1";
-  const DEFAULT_ID = "fll2025";
+  const DEFAULT_ID = "fll2026founders";
   // RoboVibe's map-canvas SVG uses millimeters: 2362×1143 or 1207×1143.
   const CATALOG = Object.freeze([
-    { id: "fll2025", label: "FLL UNEARTHED · 2025–26", width: 236.2, height: 114.3, image: "/static/mats/fll2025-photo.webp", note: "Full-color field · hover a mission" },
     { id: "fll2026founders", label: "FLL BIOGLOW · Founders Edition", width: 236.2, height: 114.3, image: "/static/mats/fll2026founders-photo.webp", note: "Full-color field · hover a mission" },
     { id: "fll2026future", label: "FLL BIOGLOW · Future Edition", width: 120.7, height: 114.3, image: "/static/mats/fll2026future.webp", note: "Future Edition · RoboVibe preview" },
+    { id: "fll2025", label: "FLL UNEARTHED · 2025–26", width: 236.2, height: 114.3, image: "/static/mats/fll2025-photo.webp", note: "Full-color field · hover a mission" },
     { id: "grid", label: "Plain practice field", width: 236.2, height: 114.3, image: null, note: "Practice field · 10 cm grid" },
   ].map(Object.freeze));
 

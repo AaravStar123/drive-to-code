@@ -3,6 +3,26 @@ import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { GLTFLoader } from "./vendor/three/GLTFLoader.js";
 import { DRACOLoader } from "./vendor/three/DRACOLoader.js";
 
+// Mission data uses clockwise field-area angles, but model.rotation is already
+// a glTF/Three.js Y-axis angle. Negating both turns +/-90° models backwards.
+export function placeMissionModel(object, area) {
+  const model = area.model, offset = model.offset || [0, 0, 0];
+  object.scale.multiplyScalar(model.scale ?? 1);
+  object.rotation.y = THREE.MathUtils.degToRad(model.rotation || 0);
+  object.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(object), center = box.getCenter(new THREE.Vector3());
+  // Center and ground the oriented asset first. Offsets are centimeters in the
+  // area's frame, not the model's frame; rotate them with the area exactly once.
+  object.position.x += area.width / 2 + offset[0] - center.x;
+  object.position.y -= box.min.y;
+  object.position.z += -area.length / 2 - offset[1] - center.z;
+  const root = new THREE.Group(); root.add(object);
+  root.position.set(area.x, offset[2] || 0, -area.y);
+  root.rotation.y = -THREE.MathUtils.degToRad(area.rotation || 0);
+  root.updateMatrixWorld(true);
+  return root;
+}
+
 // Centimeters, Y-up in WebGL: app (x, y) becomes Three.js (x, height, -y).
 export function createFieldScene({ container, getState, mode: initialMode, onHover, onInteract, onProgress }) {
   const G = window.FieldGeometry, wrap = container.parentElement;
@@ -164,14 +184,7 @@ export function createFieldScene({ container, getState, mode: initialMode, onHov
           node.castShadow = true; node.receiveShadow = true;
           node.material = Array.isArray(node.material) ? node.material.map(m => m.clone()) : node.material.clone();
         });
-        object.scale.multiplyScalar(model.scale);
-        object.rotation.y -= THREE.MathUtils.degToRad(model.rotation);
-        object.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(object), center = box.getCenter(new THREE.Vector3());
-        object.position.x -= center.x; object.position.z -= center.z; object.position.y -= box.min.y;
-        const root = new THREE.Group(); root.add(object);
-        const offset = model.offset || [0, 0, 0], p = G.areaCenter(area, offset);
-        root.position.set(p.x, offset[2] || 0, -p.y); root.rotation.y = -THREE.MathUtils.degToRad(area.rotation || 0);
+        const root = placeMissionModel(object, area);
         models.add(root); root.updateMatrixWorld(true);
         const worldBox = new THREE.Box3().setFromObject(root);
         modelEntries.push({ area, root, box: worldBox });

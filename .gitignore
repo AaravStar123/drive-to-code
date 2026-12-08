@@ -11,3 +11,4 @@ config.broken-*.json
 .venv-*/
 dist/
 .vercel/
+.env*.local
