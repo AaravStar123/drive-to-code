@@ -316,7 +316,10 @@ async def handle(line, received=None, epoch=None):
 
 async def main():
     try:
-        motor_pair.pair(motor_pair.PAIR_1, LEFT, RIGHT)
+        if RUNTIME_EMBEDDED:
+            setup_drive_pair()
+        else:
+            motor_pair.pair(motor_pair.PAIR_1, LEFT, RIGHT)
         stop_motors()
         if tunnel is None:
             return

@@ -623,8 +623,9 @@ class SpikeRuntime:
             if left == right:
                 raise ValueError("a pair requires two different ports")
             for existing, ports in rt.pairs.items():
-                if existing != pr and (left in ports or right in ports):
-                    raise ValueError("motor is already assigned to another pair")
+                for p in (left, right):
+                    if p in ports:
+                        raise ValueError(f"PORT{'ABCDEF'[p]} is assigned to PAIR_{existing + 1}")
             rt.pairs[pr] = (left, right)
 
         def pair_ports(pr):
@@ -645,6 +646,7 @@ class SpikeRuntime:
                 ph.stop_motor(p, stop)
 
         def unpair(pr):
+            pair_ports(pr)  # Reject an unused slot before touching the physics clock.
             pair_stop(pr)
             del rt.pairs[pr]
 

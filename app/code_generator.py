@@ -132,7 +132,16 @@ def capture_attachments():
         _attachment_origins[p] = here
         _return_origins[p] = here
 
-motor_pair.pair(motor_pair.PAIR_1, LEFT_WHEEL, RIGHT_WHEEL)
+def setup_drive_pair():
+    # Program startup owns pairing. Shared motion helpers must not pair motors
+    # at import time: the embedded receiver used to pair the same ports twice.
+    # Release assignments a previous program may have left in any pair slot.
+    for pair_id in (motor_pair.PAIR_1, motor_pair.PAIR_2, motor_pair.PAIR_3):
+        try:
+            motor_pair.unpair(pair_id)
+        except ValueError:
+            pass  # slot was not paired
+    motor_pair.pair(motor_pair.PAIR_1, LEFT_WHEEL, RIGHT_WHEEL)
 
 
 def clamp(value, low, high):
@@ -728,7 +737,7 @@ def generate_route_code(route: Route, settings, function_name: str | None = None
     ]
     for command in body or ["pass"]:
         lines.extend("    " + line for line in command.splitlines())
-    lines += ["", "", "async def main():", "    capture_attachments()", "    try:", f"        await {name}()", "        await return_attachments()", "    finally:",
+    lines += ["", "", "async def main():", "    setup_drive_pair()", "    capture_attachments()", "    try:", f"        await {name}()", "        await return_attachments()", "    finally:",
               "        stop_all()", "", "", "runloop.run(main())", ""]
     res.code = "\n".join(lines)
     compile(res.code, "recorded_route.py", "exec")
