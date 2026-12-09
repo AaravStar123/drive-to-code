@@ -470,6 +470,9 @@ class SpikeRuntime:
             module.__dict__.update({k: v for k, v in vars(original).items() if not k.startswith("__")})
             self.modules[name] = module
         self.modules["ustruct"] = self.modules["struct"]
+        gc = types.ModuleType("gc")
+        gc.collect = lambda: None  # Hub collection has no simulated time or host-global effects.
+        self.modules["gc"] = gc
 
         random = types.ModuleType("random")
         generator = _random.Random()

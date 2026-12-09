@@ -398,17 +398,19 @@ async def return_attachments():
         raise RuntimeError("Attachments did not return to their run-start positions")
 
 
-async def replay_trace(points, offset=0):
+async def replay_trace(points, offset=0, start=0, end=None):
     # [hub_ms, left/right forward encoder degrees, yaw tenths, attachment 1/2]
     # Time-based feed-forward plus encoder and gyro feedback preserves curves,
     # acceleration and simultaneous attachment motion across key transitions.
-    if len(points) < 2:
+    end = len(points) if end is None else end
+    if end - start < 2:
         return True
     left0 = -motor.relative_position(LEFT_WHEEL) * LEFT_SIGN
     right0 = motor.relative_position(RIGHT_WHEEL) * RIGHT_SIGN
     started = time.ticks_ms()
-    index, last_yaw, yaw = 0, get_yaw(), get_yaw()
-    end_ms = points[-1][offset]
+    index, last_yaw, yaw = start, get_yaw(), get_yaw()
+    end_ms = points[end - 1][offset]
+    a, b = points[index], points[index + 1]
     watches = [Watch("replay wheel", end_ms + 6000), Watch("replay wheel", end_ms + 6000)]
     att_watches = [Watch("replay attachment", end_ms + 6000), Watch("replay attachment", end_ms + 6000)]
     settled = None
@@ -418,9 +420,9 @@ async def replay_trace(points, offset=0):
             elapsed = time.ticks_diff(time.ticks_ms(), started)
             if elapsed > end_ms + 5000:
                 raise RuntimeError("Recorded trajectory did not reach its final pose")
-            while index + 1 < len(points) - 1 and elapsed >= points[index + 1][offset]:
+            while index + 1 < end - 1 and elapsed >= b[offset]:
                 index += 1
-            a, b = points[index], points[index + 1]
+                a, b = b, points[index + 1]
             duration = max(1, b[offset] - a[offset])
             f = clamp((elapsed - a[offset]) / duration, 0, 1)
             target = [a[offset + k] + (b[offset + k] - a[offset + k]) * f for k in (1, 2, 3, 4, 5)]

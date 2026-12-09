@@ -18,9 +18,11 @@ import motor
 import motor_pair
 import runloop
 import time
+import gc
+import struct
 from hub import port, motion_sensor
 
-PROTO = 5
+PROTO = 6
 RUNTIME_EMBEDDED = False  # @runtime_embedded (app upload embeds the shared motion engine)
 LEFT = port.F    # @left_port  (left drive motor, set from Robot setup)
 RIGHT = port.E   # @right_port (right drive motor)
@@ -32,6 +34,45 @@ HARD_MAX_DPS = 1100
 HARD_DRIVE_DPS = 1100   # wheels support 100 % speed within the configured limit
 NO_MOTOR = -999999
 
+REPLAY_SIZES = (6, 1, 7, 5, 4, 6, 4, 2, 7)
+
+
+class ReplayBuffer:
+    # 25 bytes/command instead of one heap tuple plus list slot per sample.
+    # Small preallocated pages avoid large contiguous allocations as a list grows.
+    # Float32 preserves every integer in the protocol's +/-10,000,000 range.
+    ROW_BYTES = 25
+    PAGE_ROWS = 32
+
+    def __init__(self, capacity):
+        self.capacity = capacity
+        self.count = 0
+        self.pages = []
+        for first in range(0, capacity, self.PAGE_ROWS):
+            self.pages.append(bytearray(min(self.PAGE_ROWS, capacity - first) * self.ROW_BYTES))
+
+    def __len__(self):
+        return self.count
+
+    def append(self, step):
+        if self.count >= self.capacity:
+            raise ValueError('route buffer full')
+        page, row = divmod(self.count, self.PAGE_ROWS)
+        values = tuple(step[1:]) + (0,) * (7 - len(step))
+        struct.pack_into('<B6f', self.pages[page], row * self.ROW_BYTES, int(step[0]), *values)
+        self.count += 1
+
+    def __getitem__(self, index):
+        if index < 0:
+            index += self.count
+        if not 0 <= index < self.count:
+            raise IndexError('replay sample index')
+        page, row = divmod(index, self.PAGE_ROWS)
+        values = struct.unpack_from('<B6f', self.pages[page], row * self.ROW_BYTES)
+        # Restore integer API parameters (ports, millisecond sleeps, timeouts).
+        return tuple(int(v) if v == int(v) else v for v in values[:REPLAY_SIZES[values[0]]])
+
+
 cfg = {'max_dps': 440, 'watchdog_ms': 500, 'telemetry_ms': 50}
 st = {'last': time.ticks_ms(), 'lv': 0, 'rv': 0, 'mode': 0, 'seq': 0,
       'acc': 800, 'epoch': 0, 'fault': False, 'reset': None,
@@ -42,8 +83,8 @@ att_v = [0, 0]
 att_pending = [False, False]
 partial = ''
 discard_partial = False
-replay = {'id': 0, 'commands': [], 'total': 0, 'step': 0, 'loading': False,
-          'active': False, 'executing': False, 'epoch': 0, 'reason': ''}
+replay = {'id': 0, 'commands': None, 'total': 0, 'step': 0, 'loading': False,
+          'active': False, 'executing': False, 'epoch': 0, 'reason': '', 'trace_time': -1}
 
 try:
     tunnel = hub.config['module_tunnel']
@@ -136,7 +177,7 @@ def stop_drive():
     return ok
 
 
-def stop_motors():
+def stop_motors(run_phase='stopped'):
     # Evaluate every stop even if another port fails; retry faulted stops in main.
     drive_ok = stop_drive()
     att0_ok = stop_attachment(0)
@@ -151,9 +192,18 @@ def stop_motors():
         replay['active'] = replay['loading'] = False
         replay['reason'] = replay['reason'] or 'stopped'
         if not replay['executing']:
-            replay['commands'] = []
-            run_status('stopped')
+            replay['commands'] = None
+            run_status(run_phase, replay['reason'])
     return not st['fault']
+
+
+def memory_fault():
+    # Free the route before allocating an error message; retain the live receiver.
+    replay['commands'] = None
+    gc.collect()
+    replay['reason'] = 'Not enough hub memory for this route; split it into shorter runs'
+    stop_motors(run_phase='error')
+    send('E ' + replay['reason'])
 
 
 def att_pos(i):
@@ -347,6 +397,8 @@ async def main():
                     handled += 1
                     try:
                         await handle(*inbox.pop(0))
+                    except MemoryError:
+                        memory_fault()
                     except Exception as e:
                         # Every rejected command is reported, and fails closed.
                         stop_motors()
@@ -412,8 +464,7 @@ def run_status(phase, message=''):
 
 def validate_step(step):
     op = step[0]
-    sizes = {0: 6, 1: 1, 2: 7, 3: 5, 4: 4, 5: 6, 6: 4, 7: 2, 8: 7}
-    if op not in sizes or len(step) != sizes[op] or any(v != v or abs(v) > 10000000 for v in step):
+    if op not in range(len(REPLAY_SIZES)) or len(step) != REPLAY_SIZES[int(op)] or any(v != v or abs(v) > 10000000 for v in step):
         raise ValueError('invalid route step')
     if op == 0 and not (1 <= step[1] <= 200 and 100 <= step[2] <= 1100 and 1 <= step[3] <= 100 and 100 <= step[4] <= 10000 and 100 <= step[5] <= 1100):
         raise ValueError('invalid route configuration')
@@ -450,7 +501,10 @@ def handle_route(parts, received, epoch):
             raise ValueError('route buffer limit')
         if not stop_motors():
             raise OSError('STOP failed')
-        replay.update({'id': run_id, 'commands': [], 'total': count, 'step': 0, 'loading': True, 'reason': ''})
+        replay.update({'id': run_id, 'commands': None, 'total': count, 'step': 0,
+                       'loading': True, 'reason': '', 'trace_time': -1})
+        gc.collect()
+        replay['commands'] = ReplayBuffer(count)
         run_status('loading')
     elif run_id != replay['id'] or not replay['loading']:
         raise ValueError('unexpected run id')
@@ -460,15 +514,19 @@ def handle_route(parts, received, epoch):
             raise ValueError('route chunk out of order')
         values = tuple(float(v) if any(c in v for c in '.eE') else int(v) for v in parts[4:])
         validate_step(values)
+        if values[0] == 8 and values[1] <= replay['trace_time']:
+            raise ValueError('unordered replay samples')
         replay['commands'].append(values)
+        if values[0] == 8:
+            replay['trace_time'] = values[1]
+        if len(replay['commands']) % ReplayBuffer.PAGE_ROWS == 0:
+            gc.collect()
     elif command == 'R':
         if len(parts) != 3 or len(replay['commands']) != replay['total']:
             raise ValueError('incomplete route')
         if replay['commands'][0][0] != 0:
             raise ValueError('route configuration missing')
-        times = [step[1] for step in replay['commands'] if step[0] == 8]
-        if any(b <= a for a, b in zip(times, times[1:])):
-            raise ValueError('unordered replay samples')
+        gc.collect()
         replay['loading'] = False
         replay['active'] = True
         replay['epoch'] = st['epoch']
@@ -539,11 +597,11 @@ async def route_service():
                 elif op == 7:
                     await motion_sleep(step[1])
                 elif op == 8:
-                    points = []
-                    while index < len(steps) and steps[index][0] == 8:
-                        points.append(steps[index]); index += 1
-                    index -= 1
-                    ok = await replay_trace(points, offset=1)
+                    end = index + 1
+                    while end < len(steps) and steps[end][0] == 8:
+                        end += 1
+                    ok = await replay_trace(steps, offset=1, start=index, end=end)
+                    index = end - 1
                 if ok is False:
                     raise RuntimeError('movement did not reach its target')
                 index += 1
@@ -557,7 +615,9 @@ async def route_service():
             att0_ok, att1_ok = stop_attachment(0), stop_attachment(1)
             st['fault'] = not (drive_ok and att0_ok and att1_ok)
             replay['active'] = replay['executing'] = replay['loading'] = False
-            replay['commands'] = []
+            replay['commands'] = None
+            steps = None
+            gc.collect()
             st['mode'] = 0
             if st['fault']:
                 phase, failure = 'error', 'motor stop not confirmed'

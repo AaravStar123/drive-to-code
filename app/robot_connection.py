@@ -556,6 +556,7 @@ class ReceiverClient:
         self.route_active = False
         self.run_id = 0
         self._route_generation = 0
+        self._route_error = ""
         self._route_guard = ContextVar("route_write_guard", default=None)
         self._acks: dict[tuple, asyncio.Future] = {}
         self._telemetry_waiters: dict[asyncio.Future, int] = {}
@@ -599,6 +600,11 @@ class ReceiverClient:
                 self._notify(self.on_event, f"Hub: {msg.text}")
             elif isinstance(msg, P.RunState) and msg.run_id == self.run_id:
                 self.route_active = msg.phase in ("loading", "running", "returning")
+                if msg.phase in ("error", "stopped"):
+                    self._route_error = msg.message or f"Replay {msg.phase}"
+                    for (_, command), future in tuple(self._acks.items()):
+                        if command in ("B", "Q", "R") and not future.done():
+                            future.set_exception(HubError(self._route_error))
                 self._notify(self.on_run_state, msg)
 
     @staticmethod
@@ -610,6 +616,7 @@ class ReceiverClient:
 
     def _reset_receiver_state(self, reason="receiver stopped"):
         self.route_active = False
+        self._route_error = ""
         self._route_generation += 1
         self.ready.clear()
         self.ready_error = ""
@@ -711,10 +718,13 @@ class ReceiverClient:
         generation = self._route_generation
         self.run_id = self.run_id % 1000000000 + 1
         run_id = self.run_id
+        self._route_error = ""
 
         def guard():
             if generation != self._route_generation or not self.connected or run_id != self.run_id:
                 raise HubError("route start cancelled by stop or disconnect")
+            if self._route_error:
+                raise HubError(self._route_error)
 
         token = self._route_guard.set(guard)
         try:

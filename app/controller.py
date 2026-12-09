@@ -1124,11 +1124,14 @@ class Controller:
         self._invalidate_motion()
         generation = self._run_generation
         slot = int(self.settings.section("hub")["run_slot"])
-        self.busy = f"running program from slot {slot}"
+        self.busy = "loading recorded route into receiver" if source is None else f"running program from slot {slot}"
         self.keys.clear()
         self.publish_status()
-        self.event(f"Uploading Python to slot {slot} and starting it. Press STOP or the hub "
-                   "center button to stop it.", "warn")
+        if source is None:
+            self.event("Loading recorded route into the live receiver. Bluetooth, telemetry and STOP remain active.")
+        else:
+            self.event(f"Uploading Python to slot {slot} and starting it. Press STOP or the hub "
+                       "center button to stop it.", "warn")
         try:
             async with self._drive_lock:
                 if generation != self._run_generation or self.robot is not robot or self.estop:

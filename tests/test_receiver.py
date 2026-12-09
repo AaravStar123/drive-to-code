@@ -94,7 +94,7 @@ def test_protocol_constants_match_receiver():
     assert "LEFT = port.F" in RECEIVER and "RIGHT = port.E" in RECEIVER
     # only SPIKE App 3 modules are imported
     imports = set(re.findall(r"^(?:import|from) (\w+)", RECEIVER, re.M))
-    assert imports <= {"hub", "motor", "motor_pair", "runloop", "time"}
+    assert imports <= {"hub", "motor", "motor_pair", "runloop", "time", "gc", "struct"}
 
 
 def test_receiver_port_template(settings):

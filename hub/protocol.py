@@ -14,12 +14,16 @@ Laptop -> hub
   Y <seq> [n]                                      zero both attachment encoders, or only n (0 or 1)
   P <seq> <n> <position> <dps>                     run attachment n to a logical position (unified
                                                    attachment alignment); 'A <seq> P' when it is there
+  B <seq> <run_id> <count>                         reserve compact storage for a recorded route
+  Q <seq> <run_id> <index> <opcode> <values...>     append one validated replay command
+  R <seq> <run_id>                                 run the completely loaded route
 
 Hub -> laptop
   READY <proto> <watchdog_ms> <max_dps>
   T <seq> <ms> <pos_left> <pos_right> <yaw_raw> <state> <left_dps> <right_dps> <att1> <att2> <yaw_turns>
   A <seq> <cmd>                                    acknowledgement (C, S, Z, Y, P)
   E <text>                                         error / safety event
+  RUN <run_id> <phase> <step> <total> <message>     loading/running/returning/finished/stopped/error
 
 yaw_raw is motion_sensor.tilt_angles()[0] in decidegrees, exactly what your
 getYaw() reads. getYaw() = yaw_raw / 10 * -1.
@@ -43,7 +47,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-PROTOCOL_VERSION = 5  # 5: persistent, data-only recorded-route runner and progress.
+PROTOCOL_VERSION = 6  # 6: compact, bounded-allocation replay storage; 5: persistent route runner.
 
 STATE_IDLE = 0
 STATE_DRIVING = 1
