@@ -25,6 +25,9 @@ from . import lego_protocol as L
 log = logging.getLogger("robot")
 ROOT = Path(__file__).resolve().parent.parent
 RECEIVER_PATH = ROOT / "hub" / "receiver.py"
+UPLOAD_CHUNK_BYTES = 128
+UPLOAD_ACK_TIMEOUT = 15.0
+UPLOAD_FINAL_ACK_TIMEOUT = 30.0
 
 
 class HubError(Exception):
@@ -374,11 +377,13 @@ class HubConnection:
         self._poisoned[response_id] = self._poisoned.get(response_id, 0) + 1
 
     async def request(self, payload: bytes, response_id: int, timeout: float = 5.0,
-                      *, guard: Callable[[], None] | None = None) -> bytes:
+                      *, guard: Callable[[], None] | None = None,
+                      response_timeout: float | None = None) -> bytes:
         fut = None
         sent = False
+        frame_complete = False
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout) as deadline:
                 lock = self._response_locks.setdefault(response_id, asyncio.Lock())
                 async with lock:
                     if guard is not None:
@@ -390,11 +395,19 @@ class HubConnection:
                     self._waiters.setdefault(response_id, []).append(fut)
                     sent = True
                     await self.send(payload, guard=guard)
+                    frame_complete = True
+                    if response_timeout is not None:
+                        # Upload writes can consume most of the ordinary request
+                        # budget. Give the ACK its own bounded wait after the frame
+                        # is complete, retaining the same waiter and response lock.
+                        deadline.reschedule(asyncio.get_running_loop().time() + response_timeout)
                     return await fut
         except asyncio.TimeoutError:
             if sent and not (fut is not None and fut.done() and not fut.cancelled()):
                 self._owe_reply(response_id)
-            raise HubError(f"hub did not answer message 0x{payload[0]:02X}") from None
+            phase = (f"waiting for response 0x{response_id:02X}" if frame_complete else
+                     "transmitting the frame" if sent else "waiting for the request channel")
+            raise HubError(f"hub did not answer message 0x{payload[0]:02X} ({phase})") from None
         except asyncio.CancelledError:
             if sent and not (fut is not None and fut.done() and not fut.cancelled()):
                 self._owe_reply(response_id)
@@ -450,7 +463,7 @@ class HubConnection:
     async def _upload(self, source, slot, progress):
         if not self.info or not source or self.info.max_chunk_size <= 0:
             raise HubError("invalid upload or hub chunk size")
-        chunk = min(self.info.max_chunk_size, self.info.max_message_size - 7)
+        chunk = min(UPLOAD_CHUNK_BYTES, self.info.max_chunk_size, self.info.max_message_size - 7)
         if len(source) > chunk:
             chunk -= chunk % 4  # Only the last CRC block may contain padding.
         if chunk < 1 or self.info.max_message_size < len(L.start_file_upload_request("program.py", slot, L.crc(source))):
@@ -467,11 +480,20 @@ class HubConnection:
         if not ok:
             raise HubError("hub refused the upload (is a program running?)")
         running = 0
+        total_chunks = (len(source) + chunk - 1) // chunk
         for i in range(0, len(source), chunk):
             part = source[i:i + chunk]
             running = L.crc(part, running)
-            ok = L.parse_status(await self.request(L.transfer_chunk_request(running, part),
-                                                   L.TRANSFER_CHUNK_RESPONSE))
+            final = i + len(part) == len(source)
+            log.info("Upload slot %s: chunk %s/%s, bytes %s..%s/%s, BLE packet %s bytes",
+                     slot, i // chunk + 1, total_chunks, i, i + len(part), len(source), self.t.packet_size)
+            try:
+                reply = await self.request(L.transfer_chunk_request(running, part), L.TRANSFER_CHUNK_RESPONSE,
+                                           response_timeout=UPLOAD_FINAL_ACK_TIMEOUT if final else UPLOAD_ACK_TIMEOUT)
+            except HubError as error:
+                raise HubError(f"Upload chunk {i // chunk + 1}/{total_chunks} at byte {i}/{len(source)} "
+                               f"{'(final chunk) ' if final else ''}failed: {error}") from error
+            ok = L.parse_status(reply)
             if not ok:
                 raise HubError(f"hub rejected upload chunk at byte {i}")
             progress(min(1.0, (i + len(part)) / len(source)))
@@ -503,7 +525,34 @@ class HubConnection:
         await asyncio.wait_for(self.t.close(), 3.0)
 
 
-def receiver_source(settings) -> bytes:
+def compact_receiver_source(source: str) -> str:
+    """Reduce the generated receiver's transfer/parser load without rewriting strings."""
+    import io
+    import tokenize
+
+    tokens = []
+    depth = 0
+    line_has_code = False
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        kind, value = token.type, token.string
+        if kind == tokenize.COMMENT:
+            continue
+        if kind == tokenize.INDENT:
+            depth += 1
+            value = " " * depth
+        elif kind == tokenize.DEDENT:
+            depth -= 1
+        elif kind == tokenize.NL and not line_has_code:
+            continue
+        elif kind in (tokenize.NEWLINE, tokenize.NL):
+            line_has_code = False
+        elif kind != tokenize.ENDMARKER:
+            line_has_code = True
+        tokens.append((kind, value))
+    return tokenize.untokenize(tokens)
+
+
+def receiver_source(settings, *, compact=True) -> bytes:
     """hub/receiver.py with your configured drive ports filled in."""
     hub_cfg = settings.section("hub")
     source = RECEIVER_PATH.read_text(encoding="utf8")
@@ -532,7 +581,8 @@ def receiver_source(settings) -> bytes:
         lines.append(line)
     from .code_generator import _MOTION, _STARTUP, _configured_ports, _robot_block
     runtime = _robot_block(settings, _configured_ports(settings)) + _MOTION + _STARTUP
-    return (runtime + "\n" + "\n".join(lines)).encode("utf8")
+    source = runtime + "\n" + "\n".join(lines)
+    return (compact_receiver_source(source) if compact else source).encode("utf8")
 
 
 # --------------------------------------------------------------------------
@@ -860,7 +910,16 @@ class RealRobot(ReceiverClient):
                          "Checking receiver upload/start; controls remain disabled.")
             self._check_program(generation)
             progress(f"Uploading receiver to slot {slot}...")
-            await self.hub.upload(prepared_source, slot)
+            reported = -1
+
+            def upload_progress(fraction):
+                nonlocal reported
+                percent = int(fraction * 100)
+                if percent == 100 or percent // 10 > reported:
+                    reported = percent // 10
+                    progress(f"Receiver upload {percent}% ({round(fraction * len(prepared_source))}/{len(prepared_source)} bytes acknowledged)")
+
+            await self.hub.upload(prepared_source, slot, progress=upload_progress)
             self._check_program(generation)
         progress(f"Starting receiver in slot {slot}...")
         self._reset_receiver_state()

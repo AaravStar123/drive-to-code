@@ -1,4 +1,5 @@
 """The real hub/receiver.py, run in virtual time: watchdog, limits, protocol."""
+import ast
 import re
 from pathlib import Path
 
@@ -100,7 +101,7 @@ def test_protocol_constants_match_receiver():
 def test_receiver_port_template(settings):
     from app.robot_connection import receiver_source
     settings.section("hub")["left_port"] = "A"
-    src = receiver_source(settings).decode()
+    src = ast.unparse(ast.parse(receiver_source(settings).decode()))
     assert "LEFT = port.A" in src and "RIGHT = port.E" in src
 
 

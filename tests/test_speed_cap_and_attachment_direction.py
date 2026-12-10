@@ -1,4 +1,5 @@
 """100 % drive speed support and inverted-by-default attachment motors."""
+import ast
 import json
 from pathlib import Path
 
@@ -86,7 +87,7 @@ def test_controller_and_receiver_apply_the_configured_full_speed(settings, cap, 
 
 
 def test_receiver_flips_attachments_by_default(settings):
-    source = receiver_source(settings).decode()
-    assert "ATT_SIGN = [-1, -1]   # @att_signs" in source
+    source = ast.unparse(ast.parse(receiver_source(settings).decode()))
+    assert "ATT_SIGN = [-1, -1]" in source
     settings.validated_update({"attachments": {"att1_inverted": False}})
-    assert "ATT_SIGN = [1, -1]   # @att_signs" in receiver_source(settings).decode()
+    assert "ATT_SIGN = [1, -1]" in ast.unparse(ast.parse(receiver_source(settings).decode()))
