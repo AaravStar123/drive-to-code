@@ -39,7 +39,7 @@
     const run = s.run, runKey = run ? `${run.id}:${run.phase}:${run.step}` : "";
     if (runKey && runKey !== lastRun) {
       lastRun = runKey;
-      const titles = { loading: "Loading recorded route", running: "Replaying · hub link active", returning: "Returning attachments to their start positions", finished: "Finished · attachments returned · ready to drive", stopped: "Replay stopped", error: "Replay failed" };
+      const titles = { loading: "Loading recorded route", reset: "Heading zero confirmed · preparing replay", running: "Replaying · hub link active", returning: "Returning attachments to their start positions", finished: "Finished · attachments returned · ready to drive", stopped: "Replay stopped", error: "Replay failed" };
       result(titles[run.phase] || run.phase, run.message || `Step ${run.step} / ${run.total}`, run.phase === "error");
     }
     const hasProgram = custom ? !!source.value.trim() : !!state.route.movements?.length;

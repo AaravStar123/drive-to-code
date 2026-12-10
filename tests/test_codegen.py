@@ -7,6 +7,7 @@ import pytest
 from app.code_generator import build_program, generate_route_code
 from app.route_model import Movement, Route
 from app.spike_sim_runtime import simulate_program
+from tests.replay_observation import assert_attachment_path, observe_replay
 
 
 @pytest.fixture(autouse=True)
@@ -139,7 +140,7 @@ def test_full_circle_arc_keeps_winding(settings):
     assert math.hypot(x, y) < 5 and heading < -350
 
 
-def test_attachments_reset_and_move_with_failure_check(settings):
+def test_attachments_capture_run_start_and_move_with_failure_check(settings):
     settings.section("attachments")["att_max_deg"] = 500  # B007: calibration reaches export
     r = route_from(
         Movement(type="forward", distance_cm=20, speed=30),
@@ -148,28 +149,32 @@ def test_attachments_reset_and_move_with_failure_check(settings):
     )
     settings.data.pop("startup")
     text = generate_route_code(r, settings).code
-    assert body(text) == ["await reset_gyro()", "motor.reset_relative_position(ATTACHMENT_1, 0)",
-                          "motor.reset_relative_position(ATTACHMENT_2, 0)", "await drive(20, 30, 0)",
+    assert body(text) == ["await reset_gyro()", "_attachment_origins[ATTACHMENT_1] = motor.relative_position(ATTACHMENT_1)",
+                          "_attachment_origins[ATTACHMENT_2] = motor.relative_position(ATTACHMENT_2)", "await drive(20, 30, 0)",
                           "if not await attachment(ATTACHMENT_1, ATT1_SIGN, 198, 60):",
                           "raise RuntimeError('Attachment movement #2 did not reach its position')",
                           "if not await attachment(ATTACHMENT_2, ATT2_SIGN, -90, 40):",
                           "raise RuntimeError('Attachment movement #3 did not reach its position')"]
     assert "ATT_MAX_DEG = 500" in text
+    observed = observe_replay(text, settings, initial_positions={2: 720, 3: -360})
+    assert_attachment_path(observed, 2, [198])
+    assert_attachment_path(observed, 3, [-90])
 
 
 def test_long_attachment_move_is_not_truncated(settings):
     # B003: 1800 degrees at 40 % used to stop at a fixed 3 s timeout.
     r = route_from(Movement(type="attachment", port="C", position=1800, speed=40),
                    Movement(type="forward", distance_cm=5, speed=30))
-    result = simulate_program(build_program(r, settings).text + "\nprint(motor.relative_position(port.C))", settings)
-    assert result["status"] == "finished", result["error"]
-    assert abs(int(result["console"][-1]) * -1 - 1800) <= 3   # attachment 1 is inverted by default
+    observed = observe_replay(build_program(r, settings).text, settings, initial_positions={2: 720})
+    assert_attachment_path(observed, 2, [1800])  # inverted: raw shaft reaches -1080, then returns to +720
+    assert observed.returned_at > 3
+    assert observed.runtime.physics.y == pytest.approx(5, abs=.5)
 
 
 def test_stalled_attachment_aborts_and_stops(settings):
     r = route_from(Movement(type="attachment", port="C", position=90, speed=40),
                    Movement(type="forward", distance_cm=30, speed=30))
-    text = build_program(r, settings).text.replace("motor.run_to_relative_position(p, target, velocity)", "pass")
+    text = "import motor\nmotor.run = lambda *args, **kwargs: None\n" + build_program(r, settings).text
     result = simulate_program(text, settings)
     assert result["status"] == "error" and "did not reach" in result["error"]
     assert result["final"][1] < 1  # the drive after the failed attachment never started

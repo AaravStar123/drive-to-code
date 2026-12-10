@@ -9,6 +9,7 @@ from app.recorder import Odometry, Recorder, Sample
 from app.route_model import Movement, Route
 from hub.protocol import NO_MOTOR, Telemetry
 from tests.virtual_hub import VirtualHub
+from tests.replay_observation import assert_attachment_path, observe_replay
 
 
 def sample(t, left=0, right=None, heading=0, att=0, att2=0):
@@ -201,7 +202,6 @@ def test_learned_odometry_reproduces_virtual_reversal(settings):
 
 def test_virtual_attachment_reversal_replays_both_targets(settings):
     from app.code_generator import build_program
-    from app.spike_sim_runtime import simulate_program
 
     hub = VirtualHub(settings)
     hub.config(.02)
@@ -217,9 +217,8 @@ def test_virtual_attachment_reversal_replays_both_targets(settings):
     sign = -1 if settings.section("attachments")["att1_inverted"] else 1   # raw motor = logical * sign
     assert retract.position == pytest.approx(hub.physics.raw_position(2) * sign, abs=2)
     program = build_program(route, settings).text
-    result = simulate_program(program + "\nprint(motor.relative_position(port.C))\n", settings)
-    assert result["status"] == "finished", result["error"]
-    assert int(result["console"][-1]) * sign == pytest.approx(retract.position, abs=3)
+    observed = observe_replay(program, settings)
+    assert_attachment_path(observed, 2, [extend.position, retract.position], sign=sign)
 
 
 def route_json(movement=None, **updates):

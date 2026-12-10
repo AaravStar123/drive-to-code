@@ -630,11 +630,15 @@ async def test_finish_recording_uses_fresh_final_sample_after_confirmed_stop(set
     c = memory_controller(settings)
     begin_memory_recording(c)
     robot = c.robot
+    sequence = 1
 
     async def telemetry():
+        nonlocal sequence
+        sequence += 1
         assert robot.commands[-1] == ("S",)
-        c._on_telemetry(P.Telemetry(2, 200, -150, 150, 0, 0, 0, 0, 0, 0))
-        return P.Telemetry(2, 200, -150, 150, 0, 0, 0, 0, 0, 0)
+        sample = P.Telemetry(sequence, sequence * 100, -150, 150, 0, 0, 0, 0, 0, 0)
+        c._on_telemetry(sample)
+        return sample
 
     robot.request_telemetry = telemetry
     try:
@@ -663,7 +667,7 @@ async def test_receiver_restart_discards_old_encoder_baseline(settings):
     c.robot.restart_receiver = restarted
     try:
         await c.restart_receiver()
-        assert (c.odo.x, c.odo.y) == position and c.odo.wheel_signs == [None, None]
+        assert (c.odo.x, c.odo.y) == position and c.odo.wheel_signs == [-1, 1]
         assert c.odo._last.pos_left == 0 and not c._continuity
     finally:
         await c.disconnect()

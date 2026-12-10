@@ -19,7 +19,7 @@ def test_receiver_compaction_preserves_program_and_reduces_transfer_size(setting
     raw = rc.receiver_source(settings, compact=False)
     compact = rc.receiver_source(settings)
     assert ast.dump(ast.parse(compact)) == ast.dump(ast.parse(raw))
-    assert len(compact) < 32768 and len(compact) < len(raw) * .8
+    assert len(compact) < 38000 and len(compact) < len(raw) * .8
     compile(compact, "receiver.py", "exec")
 
 

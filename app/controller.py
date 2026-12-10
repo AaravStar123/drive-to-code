@@ -1121,6 +1121,7 @@ class Controller:
             raise ValueError("connect to a fresh receiver and finish the current operation first")
         text = self.program_source(source)
         robot = self.robot
+        self.run_state = None
         self._invalidate_motion()
         generation = self._run_generation
         slot = int(self.settings.section("hub")["run_slot"])
@@ -1168,7 +1169,15 @@ class Controller:
 
     def _on_run_state(self, event):
         self.run_state = {"id": event.run_id, "phase": event.phase, "step": event.step, "total": event.total, "message": event.message}
-        if event.phase in ("loading", "running", "returning"):
+        if event.phase == "reset":
+            self._reset_odometry_tracking()
+            self.odo.set_heading_reference(0)
+            field = self.settings.section("field")
+            self.odo.reset_position(field["start_x_cm"], field["start_y_cm"])
+            self.busy = "preparing recorded route"
+            self._continuity = False
+            self.event("Replay heading reset to 0; position reference reset to START.")
+        elif event.phase in ("loading", "running", "returning"):
             self.busy = {"loading": "loading recorded route", "running": "replaying recorded route", "returning": "returning attachments to run-start positions"}[event.phase]
         else:
             self.busy = ""

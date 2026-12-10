@@ -10,6 +10,7 @@ import pytest
 from app import lego_protocol as L
 from app import robot_connection as rc
 from app.robot_connection import BleTransport, HubConnection, HubError, RealRobot
+from hub import protocol as P
 
 
 class BleakDeviceNotFoundError(Exception):
@@ -139,7 +140,7 @@ async def test_protocol_mismatch_error_says_how_to_fix(settings):
     robot = RealRobot(settings, SimpleNamespace(on_data=None, on_disconnect=None, packet_size=20))
     robot.connected = True
     robot.feed(b"READY 2 500 440\n")
-    with pytest.raises(HubError, match="protocol 2, this app needs 4.*upload receiver on connect"):
+    with pytest.raises(HubError, match=f"protocol 2, this app needs {P.PROTOCOL_VERSION}.*upload receiver on connect"):
         await robot._receiver_handshake(robot._program_generation)
 
 
@@ -151,7 +152,7 @@ async def test_missing_telemetry_after_start_is_a_clear_hub_error(settings, monk
         return True
 
     robot.configure = configure
-    robot.feed(b"READY 4 500 440\n")
+    robot.feed(f"READY {P.PROTOCOL_VERSION} 500 440\n".encode())
     real_wait_for = asyncio.wait_for
     monkeypatch.setattr(asyncio, "wait_for", lambda aw, timeout: real_wait_for(aw, min(timeout, 0.05)))
     with pytest.raises(HubError, match="sent no telemetry"):

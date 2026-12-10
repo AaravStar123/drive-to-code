@@ -8,7 +8,7 @@ Laptop -> hub
   D <seq> <left_dps> <right_dps> <accel>           tank drive (deg/s, deg/s^2)
   S <seq>                                          stop now (motor.HOLD)
   H <seq>                                          heartbeat (keeps watchdog alive)
-  Z <seq> <yaw_raw>                                stop, settle 200 ms, reset_yaw(yaw_raw)
+  Z <seq> <yaw_raw>                                stop, settle, reset yaw and drive encoder zeros
   G <seq>                                          send telemetry now
   M <seq> <n> <dps>                                attachment n (0 or 1): run at dps, 0 = stop (HOLD)
   Y <seq> [n]                                      zero both attachment encoders, or only n (0 or 1)
@@ -23,7 +23,7 @@ Hub -> laptop
   T <seq> <ms> <pos_left> <pos_right> <yaw_raw> <state> <left_dps> <right_dps> <att1> <att2> <yaw_turns>
   A <seq> <cmd>                                    acknowledgement (C, S, Z, Y, P)
   E <text>                                         error / safety event
-  RUN <run_id> <phase> <step> <total> <message>     loading/running/returning/finished/stopped/error
+  RUN <run_id> <phase> <step> <total> <message>     loading/reset/running/returning/finished/stopped/error
 
 yaw_raw is motion_sensor.tilt_angles()[0] in decidegrees, exactly what your
 getYaw() reads. getYaw() = yaw_raw / 10 * -1.
@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-PROTOCOL_VERSION = 6  # 6: compact, bounded-allocation replay storage; 5: persistent route runner.
+PROTOCOL_VERSION = 7  # 7: cooperative replay scheduling; 6: compact storage; 5: persistent runner.
 
 STATE_IDLE = 0
 STATE_DRIVING = 1
@@ -174,7 +174,7 @@ def parse_line(line: str):
             return Ack(int(parts[1]), parts[2])
         if tag == "E":
             return HubError(" ".join(parts[1:]))
-        if tag == "RUN" and len(parts) >= 5 and parts[2] in ("loading", "running", "returning", "finished", "stopped", "error"):
+        if tag == "RUN" and len(parts) >= 5 and parts[2] in ("loading", "reset", "running", "returning", "finished", "stopped", "error"):
             return RunState(int(parts[1]), parts[2], int(parts[3]), int(parts[4]), " ".join(parts[5:]))
     except ValueError:
         return None

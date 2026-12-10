@@ -73,13 +73,13 @@ def queue_route(hub, rows, run_id=1, start=.05):
 
 
 def test_long_replay_runs_directly_from_compact_storage_and_releases_it(settings):
-    hub = VirtualHub(settings, limit_s=12)
+    hub = VirtualHub(settings, limit_s=16)
     g = receiver_globals(hub)
     rows = [(0, 18.95, 1100, 100, 800, 1000)]
     # 375 trajectory points: same scale as the reported 49-movement recording.
     rows += [(8, i * 10, min(i, 100), min(i, 100), 0, 0, 0) for i in range(375)]
     uploaded = queue_route(hub, rows)
-    for i in range(45):
+    for i in range(80):
         hub.at(uploaded + i * .1, f"H {11000 + i}\n")
     buffers = []
     original = g["replay_trace"]
@@ -89,7 +89,7 @@ def test_long_replay_runs_directly_from_compact_storage_and_releases_it(settings
         return await original(points, **kwargs)
 
     g["replay_trace"] = observe
-    run_receiver(hub, g, 11.9)
+    run_receiver(hub, g, 15.5)
     assert buffers == [(g["ReplayBuffer"], len(rows), {"offset": 1, "start": 1, "end": len(rows)})]
     assert any(line.startswith("RUN 1 finished ") for _, line in hub.received)
     assert not any(line.startswith("E ") for _, line in hub.received)

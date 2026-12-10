@@ -17,6 +17,7 @@ from app.spike_sim_runtime import (
     MAX_CONSOLE_CHARS, MAX_CONSOLE_LINES, RobotPhysics, SimTimeout, SpikeRuntime,
     VirtualClock, simulate_program, simulate_program_isolated,
 )
+from tests.replay_observation import assert_attachment_path, observe_replay
 
 
 def run(source, **physics_kwargs):
@@ -321,10 +322,9 @@ def test_recorded_attachment_reversals_replay_in_order(settings):
     route, _ = hub.record_route(start_after=0.3)
     assert [move.type for move in route.movements] == ["forward", "attachment", "attachment"]
     source = build_program(route, settings).text
-    result = simulate_program(source + "\nprint(motor.relative_position(port.C))", settings)
-    assert result["status"] == "finished", result["error"]
+    observed = observe_replay(source, settings)
     sign = -1 if settings.section("attachments")["att1_inverted"] else 1   # raw motor = logical * sign
-    assert abs(int(result["console"][-1]) * sign - route.movements[-1].position) <= 3
+    assert_attachment_path(observed, 2, [move.position for move in route.movements[1:]], sign=sign)
 
 
 @pytest.mark.asyncio

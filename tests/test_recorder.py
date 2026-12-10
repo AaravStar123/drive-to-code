@@ -11,10 +11,10 @@ def S(t, l, r, h, x=0.0, y=0.0):
     return Sample(t, l, r, h, x, y)
 
 
-def test_distance_conversion_uses_port_f_encoder(settings):
+def test_distance_conversion_uses_both_drive_encoders(settings):
     m = build_movement("forward", 30, S(0, 0, 0, 0), S(2, -667, 650, 0.4), [S(0, 0, 0, 0)], settings)
-    assert m.distance_cm == pytest.approx(667 / 18.95, abs=0.05)   # 35.2
-    assert m.distance_cm == 35.2
+    assert m.distance_cm == pytest.approx((667 + 650) / 2 / 18.95, abs=0.05)
+    assert m.distance_cm == 34.7
     assert m.encoder["left_delta"] == -667
 
 

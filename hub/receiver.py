@@ -22,7 +22,7 @@ import gc
 import struct
 from hub import port, motion_sensor
 
-PROTO = 6
+PROTO = 7
 RUNTIME_EMBEDDED = False  # @runtime_embedded (app upload embeds the shared motion engine)
 LEFT = port.F    # @left_port  (left drive motor, set from Robot setup)
 RIGHT = port.E   # @right_port (right drive motor)
@@ -53,6 +53,12 @@ class ReplayBuffer:
 
     def __len__(self):
         return self.count
+
+    def opcode(self, index):
+        if not 0 <= index < self.count:
+            raise IndexError('replay sample index')
+        page, row = divmod(index, self.PAGE_ROWS)
+        return self.pages[page][row * self.ROW_BYTES]
 
     def append(self, step):
         if self.count >= self.capacity:
@@ -428,6 +434,8 @@ async def main():
                 if reset is not None and time.ticks_diff(now, reset[1]) >= 0:
                     if reset[3] == 0:
                         motion_sensor.reset_yaw(reset[2])
+                        motor.reset_relative_position(LEFT, 0)
+                        motor.reset_relative_position(RIGHT, 0)
                         st['turns'], st['yaw_prev'] = 0, None
                         reset[1], reset[3] = time.ticks_add(now, 50), 1
                     else:
@@ -535,9 +543,14 @@ def handle_route(parts, received, epoch):
 
 
 def motion_guard():
-    if (not replay['active'] or replay['epoch'] != st['epoch'] or st['fault'] or
-            time.ticks_diff(time.ticks_ms(), st['last']) > cfg['watchdog_ms']):
-        raise RuntimeError('replay stopped')
+    if not replay['active'] or replay['epoch'] != st['epoch']:
+        raise RuntimeError(replay['reason'] or 'replay cancelled by STOP')
+    if st['fault']:
+        raise RuntimeError('replay motor stop not confirmed')
+    age = time.ticks_diff(time.ticks_ms(), st['last'])
+    if age > cfg['watchdog_ms']:
+        replay['reason'] = 'heartbeat timeout (%d ms; limit %d ms)' % (age, cfg['watchdog_ms'])
+        raise RuntimeError(replay['reason'])
 
 
 def motion_attachment(p, velocity):
@@ -583,6 +596,8 @@ async def route_service():
                 elif op == 1:
                     await reset_gyro()
                     st['turns'], st['yaw_prev'] = 0, None
+                    run_status('reset')
+                    telemetry()
                 elif op == 2:
                     await attachment_startup(ATT[int(step[1])], 'zero' if step[2] == 1 else 'absolute', step[3], step[4], step[5], bool(step[6]))
                 elif op == 3:
@@ -598,13 +613,23 @@ async def route_service():
                     await motion_sleep(step[1])
                 elif op == 8:
                     end = index + 1
-                    while end < len(steps) and steps[end][0] == 8:
+                    scanned, scan_at = 0, time.ticks_ms()
+                    # Read only opcodes, not seven decoded values per sample.
+                    # Yield during long traces so main can service STOP/heartbeats.
+                    while end < len(steps) and steps.opcode(end) == 8:
                         end += 1
+                        scanned += 1
+                        if scanned >= 8 or time.ticks_diff(time.ticks_ms(), scan_at) >= 5:
+                            await motion_sleep(1)
+                            scanned, scan_at = 0, time.ticks_ms()
+                    motion_guard()
                     ok = await replay_trace(steps, offset=1, start=index, end=end)
                     index = end - 1
                 if ok is False:
                     raise RuntimeError('movement did not reach its target')
                 index += 1
+                # Some helpers (configuration, empty moves) complete synchronously.
+                await motion_sleep(1)
             run_status('returning')
             await return_attachments()
         except Exception as exc:

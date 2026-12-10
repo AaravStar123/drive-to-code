@@ -10,9 +10,9 @@ from app.controller import Controller, keys_to_attachments
 from app.program_check import check_self_contained
 from app.recorder import ALIGN_NOTE, Recorder, Sample
 from app.route_model import ATTACH, Movement, Route
-from app.spike_sim_runtime import simulate_program
 from hub import protocol as P
 from tests.virtual_hub import VirtualHub
+from tests.replay_observation import assert_attachment_path, observe_replay
 
 
 # ---------------------------------------------------------------- keys
@@ -34,7 +34,7 @@ def test_setting_defaults_off_and_is_a_boolean(settings):
 
 # ---------------------------------------------------------------- receiver
 def test_receiver_runs_attachment_to_a_logical_position_and_acks(settings):
-    assert P.PROTOCOL_VERSION == 4
+    assert P.PROTOCOL_VERSION >= 4  # P-position commands were introduced in protocol 4.
     assert P.cmd_align_attachment(7, 1, -120, 400) == "P 7 1 -120 400\n"
     hub = VirtualHub(settings)                       # both attachments inverted by default
     hub.config(0.0)
@@ -118,12 +118,12 @@ def test_export_runs_both_attachments_together_and_is_self_contained(settings, s
     assert "if not await attachments_together(180, 40):" in text
     assert "Unified attachment motor" in text
     assert "motor.reset_relative_position(ATTACHMENT_1, 0)" in text or "attachment_startup(ATTACHMENT_1" in text
-    result = simulate_program(text + "\nprint(motor.relative_position(port.C), motor.relative_position(port.D))",
-                              settings)
-    assert result["status"] == "finished", result["error"]
-    c, d = (int(v) for v in result["console"][-1].split())
-    expect = [-180 if inverted else 180 for inverted in signs]
-    assert abs(c - expect[0]) <= 3 and abs(d - expect[1]) <= 3
+    observed = observe_replay(text, settings)
+    for port, inverted in zip((2, 3), signs):
+        assert_attachment_path(observed, port, [180], sign=-1 if inverted else 1)
+    # Both shafts move concurrently, including opposite raw signs when one is inverted.
+    assert any(all(30 < position * (-1 if inverted else 1) < 150
+                   for position, inverted in zip(sample.attachments, signs)) for sample in observed.samples)
 
 
 def test_export_lines_attachments_up_where_unified_mode_was_turned_on(settings):
@@ -212,11 +212,10 @@ async def test_unified_recording_stores_the_mode_and_one_movement(sim):
     assert moves[2].position < moves[1].position
     assert sim.route.meta["unified_attachments"] is True
     program = build_program(sim.route, sim.settings).text
-    result = simulate_program(program + "\nprint(motor.relative_position(port.C), motor.relative_position(port.D))",
-                              sim.settings)
-    assert result["status"] == "finished", result["error"]
-    c, d = (int(v) for v in result["console"][-1].split())
-    assert abs(c - d) <= 4 and abs(-c - moves[2].position) <= 4     # both inverted
+    observed = observe_replay(program, sim.settings)
+    for port in (2, 3):
+        assert_attachment_path(observed, port, [moves[1].position, moves[2].position], tolerance=4)
+    assert abs(observed.before_return[2] - observed.before_return[3]) <= 4  # both inverted
 
 
 async def test_missing_attachment_refuses_to_turn_on(sim, monkeypatch):

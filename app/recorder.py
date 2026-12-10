@@ -1,8 +1,8 @@
 """Turns live telemetry (encoders + gyro) into route movements.
 
 Rules (from the project brief):
-* Distance comes from the ACTUAL encoder on the left port (F), exactly like
-  your gyroDrive: distance_cm = abs(motor_degrees) / DEG_PER_CM.
+* Straight distance comes from the average ACTUAL travel of both drive
+  encoders; arcs retain each wheel's encoder travel separately.
 * Headings come from the ACTUAL gyro, in your getYaw() frame
   (clockwise positive), unwrapped so a turn past +/-180 is not lost.
 * Key-hold time is never converted to distance.
@@ -80,7 +80,7 @@ class Odometry:
     encoders alone cannot discover which end of the chassis faces the field.
     Commands identify mounting orientation, never subsequent travel direction.
     Position is used for drawing and for arc conversion; distances written
-    into code always come straight from the port F encoder.
+    into code always come from the measured drive encoders.
     """
 
     def __init__(self, deg_per_cm: float, x: float = 0.0, y: float = 0.0,

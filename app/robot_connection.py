@@ -649,7 +649,7 @@ class ReceiverClient:
             elif isinstance(msg, P.HubError):
                 self._notify(self.on_event, f"Hub: {msg.text}")
             elif isinstance(msg, P.RunState) and msg.run_id == self.run_id:
-                self.route_active = msg.phase in ("loading", "running", "returning")
+                self.route_active = msg.phase in ("loading", "reset", "running", "returning")
                 if msg.phase in ("error", "stopped"):
                     self._route_error = msg.message or f"Replay {msg.phase}"
                     for (_, command), future in tuple(self._acks.items()):

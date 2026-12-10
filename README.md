@@ -31,7 +31,7 @@ to keep an independent copy. The first load downloads the Python runtime.
 
 ### Accurate playback and attachment return
 
-Receiver protocol **6** runs recorded routes inside the persistent receiver.
+Receiver protocol **7** runs recorded routes inside the persistent receiver.
 Bluetooth, live telemetry and STOP remain available throughout replay; normal
 completion returns directly to manual driving. Uploaded custom Python keeps the
 Bluetooth session open and automatically restarts the receiver on completion.
@@ -39,6 +39,13 @@ Bluetooth session open and automatically restarts the receiver on completion.
 Replay commands use compact, preallocated binary pages on the hub, and playback
 reads the trajectory directly without making another full sample list. Reload
 the hosted app (or restart the desktop app) and reconnect to upload this receiver.
+Long-trace preparation and playback catch-up yield to the communication loop,
+so STOP and heartbeat handling remain responsive without extending the watchdog.
+Playback caps catch-up commands at the recorded segment speeds and slows its
+timeline when a motor lags, verifying attachment peaks before reversing.
+Center travel and gyro heading are controlled independently so wheel slip does
+not make encoder correction fight the gyro. Successful attachment return also
+establishes encoder zero; STOP or an error cancels the return movement.
 
 New recordings retain synchronized wheel, gyro and attachment samples, including
 overlapping movement. Replay uses encoder feedback and a gyro trim across the
